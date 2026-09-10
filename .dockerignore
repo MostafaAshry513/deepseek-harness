@@ -1,0 +1,12 @@
+# Build context for the Dockerfile on this branch.
+# `.git` stays out: this repository's history dwarfs its sources, and the
+# Dockerfile recreates the one commit the build reads when none is present.
+# `.gitignore` must stay IN, or that synthetic commit would swallow node_modules.
+.git
+.agents/worktrees
+worktrees
+**/node_modules
+**/*.log
+python/sdk-runtime/.venv
+website/.vitepress/cache
+website/.vitepress/dist

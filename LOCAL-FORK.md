@@ -22,6 +22,34 @@ node apps/cli/lib/bin.js web --host 127.0.0.1 --no-open
 Node `^22.19 || >=24`. The server prints the URL it serves; the Web GUI is the
 entry point.
 
+### Docker
+
+No Node install needed on the host:
+
+```sh
+docker build -t dsh-local .
+docker run --rm -it -p 127.0.0.1:3080:3080 \
+  -e DEEPSEEK_API_KEY=sk-your-key \
+  -v dsh-home:/home/dsh/.dsh \
+  -v dsh-workspace:/workspace \
+  dsh-local
+```
+
+Then open `http://127.0.0.1:3080/`. The image compiles this branch inside the
+build, runs as an unprivileged user (`dsh`, uid 10001), and keeps its settings and
+workspace in the two named volumes.
+
+Keep the port published to `127.0.0.1`, as above. The GUI has no login of its
+own — that is upstream's design, not something this branch changed — and the agent
+it drives executes shell commands. Publishing the port to your network hands that
+control to anyone who can reach it, limited to the container's volumes and the API
+key you passed rather than your host, which is the reason to run it in a container
+in the first place.
+
+The `Dockerfile` also passes `--host 0.0.0.0` inside the container, which **only
+this branch accepts**: upstream refuses that flag outright because binding every
+interface exposes the agent to the network.
+
 ## What is different from 0.1.1-rc.2
 
 ### New features
