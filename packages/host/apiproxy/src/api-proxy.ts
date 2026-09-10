@@ -4,9 +4,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { z as zod } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -121,6 +121,37 @@ const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
 const COLD_SUMMARY_BATCH_SIZE = 16
 /** Default maximum artifact size eligible for one cold blankness read. */
 export const DEFAULT_COLD_BLANK_PROBE_MAX_BYTES = 1024
+
+/** Decoded-size bound for one browser upload (the JSON payload is ~4/3 larger). */
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+
+/** Decoded-size bound for one browser-side file read. */
+const MAX_READ_FILE_BYTES = 8 * 1024 * 1024
+
+/** Browser media hint for common document extensions (absent = octet-stream). */
+const READ_MEDIA_TYPES: Readonly<Record<string, string>> = {
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.xhtml': 'application/xhtml+xml',
+  '.svg': 'image/svg+xml',
+  '.md': 'text/markdown',
+  '.txt': 'text/plain',
+  '.json': 'application/json',
+  '.yaml': 'text/yaml',
+  '.yml': 'text/yaml',
+  '.csv': 'text/csv',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+/** One browser media hint from a path's extension, or undefined when unknown. */
+function mediaTypeOf(path: string): string | undefined {
+  return READ_MEDIA_TYPES[extname(path).toLowerCase()]
+}
 
 /** Conversation message event types (the pagination counting unit). */
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
@@ -1812,6 +1843,27 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return { code: 'internal', message: 'settings service is absent: this deployment does not mount a settings provider (e.g. @deepseek-ai/dsh-settings-file) in its composition', details: {} }
   }
 
+  /** Whether one native command could not be spawned at all (e.g. xdg-open absent). */
+  function nativeCommandMissing(error: unknown): boolean {
+    return error instanceof Error
+      && 'code' in error
+      && (error as { code?: unknown }).code === 'ENOENT'
+  }
+
+  /** Whether the default native opener can reach a user-visible desktop. */
+  function nativeOpenReachable(): boolean {
+    return defaults.canOpenPath === undefined ? canOpenNativePath() : defaults.canOpenPath()
+  }
+
+  /** Refuse a native open no desktop can receive, naming the target so the surface can show it. */
+  function headlessOpenRefusal(request: RpcRequest<unknown>, path: string): RpcResponse<never> {
+    return err(request, {
+      code: 'native-open-unavailable',
+      message: `Headless environment: no desktop opener is available on this server; the file remains at: ${path}`,
+      details: { path },
+    })
+  }
+
   /** Open one Host-resolved target and map native failures onto the wire vocabulary. */
   async function openTarget(
     request: RpcRequest<unknown>, path: string, signal: AbortSignal,
@@ -1828,6 +1880,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           details: {},
         })
       }
+      // A missing platform command is a capability fact, not a spawn bug:
+      // the raw "spawn xdg-open ENOENT" would leak process internals to the
+      // surface and retry in vain.
+      if (nativeCommandMissing(error)) {
+        return err(request, {
+          code: 'internal',
+          message: 'the platform opener command is not available',
+          details: {},
+        })
+      }
       return err(request, {
         code: 'internal',
         message: `path open failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1840,6 +1902,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   function openPath(
     request: RpcRequest<unknown>, path: string, signal: AbortSignal,
   ): Promise<RpcResponse<{ opened: true }>> {
+    // Only the direct wire method needs the guard: its internal callers are
+    // already behind canOpenPaths() (settings.openDocument,
+    // agentPresets.openDocument), and openTarget maps a missing command anyway.
+    if (defaults.openPath === undefined && !nativeOpenReachable()) {
+      return Promise.resolve(headlessOpenRefusal(request, path))
+    }
     const open = defaults.openPath
       ?? ((target: string, openSignal: AbortSignal) => openNativePath(target, openSignal))
     return openTarget(request, path, signal, open)
@@ -1858,7 +1926,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   function canOpenPaths(): boolean {
     if (defaults.canOpenPath !== undefined) return defaults.canOpenPath()
     // An injected opener is by definition usable; otherwise ask the platform.
-    return defaults.openPath !== undefined || canOpenNativePath()
+    return defaults.openPath !== undefined || defaults.openTextFile !== undefined || canOpenNativePath()
   }
 
   /** Missing-service report shared by the credentials domain. */
@@ -2909,6 +2977,78 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       async openPath(request, signal) {
         return openPath(request, request.payload.path, signal)
       },
+
+      async uploadFile(request, signal) {
+        if (signal.aborted) {
+          return err(request, {
+            code: 'cancelled',
+            message: 'file upload was aborted',
+            details: {},
+          })
+        }
+        const { name, data } = request.payload
+        const target = join(defaults.cwd, name)
+        const bytes = Buffer.from(data, 'base64')
+        if (bytes.length === 0) {
+          return err(request, { code: 'internal', message: 'uploaded file is empty', details: {} })
+        }
+        if (bytes.length > MAX_UPLOAD_BYTES) {
+          return err(request, {
+            code: 'internal',
+            message: `uploaded file exceeds the ${MAX_UPLOAD_BYTES}-byte limit`,
+            details: {},
+          })
+        }
+        try {
+          await writeFile(target, bytes)
+        } catch (error: unknown) {
+          return err(request, {
+            code: 'internal',
+            message: `file upload failed: ${error instanceof Error ? error.message : String(error)}`,
+            details: {},
+          })
+        }
+        return ok(request, { path: target })
+      },
+
+      async readFile(request, signal) {
+        if (signal.aborted) {
+          return err(request, {
+            code: 'cancelled',
+            message: 'file read was aborted',
+            details: {},
+          })
+        }
+        const { path } = request.payload
+        try {
+          const info = await stat(path)
+          if (!info.isFile()) {
+            return err(request, {
+              code: 'internal',
+              message: `path is not a file: ${path}`,
+              details: {},
+            })
+          }
+          if (info.size > MAX_READ_FILE_BYTES) {
+            return err(request, {
+              code: 'internal',
+              message: `file exceeds the ${MAX_READ_FILE_BYTES}-byte read limit`,
+              details: {},
+            })
+          }
+          const bytes = await readFile(path)
+          const mediaType = mediaTypeOf(path)
+          return ok(request, mediaType === undefined
+            ? { name: basename(path), dataBase64: bytes.toString('base64') }
+            : { name: basename(path), dataBase64: bytes.toString('base64'), mediaType })
+        } catch (error: unknown) {
+          return err(request, {
+            code: 'internal',
+            message: `file read failed: ${error instanceof Error ? error.message : String(error)}`,
+            details: {},
+          })
+        }
+      },
     },
 
     goals: {
@@ -3206,6 +3346,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           return err(request, {
             code: 'cancelled',
             message: 'settings document open was aborted',
+            details: {},
+          })
+        }
+        if (!canOpenPaths()) {
+          return err(request, {
+            code: 'internal',
+            message: `Headless environment: no desktop editor available on this server. Your configuration file is located at: ${path}`,
             details: {},
           })
         }

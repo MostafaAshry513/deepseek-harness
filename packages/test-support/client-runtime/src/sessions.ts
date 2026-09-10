@@ -185,7 +185,7 @@ export class TestSessions implements ISessions {
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
     method: 'open' | 'openSubagent' | 'setSubagentCatalogOpen' | 'refreshSubagents'
-      | 'clear' | 'search' | 'fork'
+      | 'clear' | 'search' | 'create' | 'fork'
     args: unknown[]
   }[] = []
 
@@ -476,6 +476,17 @@ export class TestSessions implements ISessions {
   search(query: string, signal: AbortSignal): ReturnType<ISessions['search']> {
     this.calls.push({ method: 'search', args: [query, signal] })
     return Promise.resolve({ ok: true, value: this.searchStub?.(query, signal) ?? { items: [], hasMore: false } })
+  }
+
+  /**
+   * Recorded create stub: no session materializes (benches asserting the full
+   * create flow drive the production service; this face only proves the call).
+   * @param opts - optional workspace/cwd/session id.
+   * @returns the requested id, or a deterministic fresh one.
+   */
+  create(opts?: { workspaceId?: string; cwd?: string; sessionId?: SessionId }): Promise<SessionId> {
+    this.calls.push({ method: 'create', args: [opts ?? {}] })
+    return Promise.resolve((opts?.sessionId ?? `created-${this.calls.length}`) as SessionId)
   }
 
   /**

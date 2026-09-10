@@ -13,7 +13,7 @@ import type {
   ReferenceInsert, InputTriggerController, SubmitImageAttachment, SubmitOutcome, TokenSpan,
 } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {
-  DraftAttachmentId, EditRange, EditSelection, InputActions, InputEffect, InputNotice, InputState,
+  DraftAttachmentId, DraftFileId, EditRange, EditSelection, InputActions, InputEffect, InputNotice, InputState,
   PasteComponent, QueuedMessage, SessionInput, SubmitAttempt,
 } from './contract.ts'
 import type { InputSubmitMode } from '../contract/composer-submission.ts'
@@ -48,6 +48,7 @@ export interface SessionInputDeps {
   defaultSink(
     text: string,
     imageIds: readonly DraftAttachmentId[],
+    fileIds: readonly DraftFileId[],
     mode: InputSubmitMode,
     signal: AbortSignal,
   ): Promise<SubmitOutcome>
@@ -91,6 +92,9 @@ export class SessionInputShell implements SessionInput {
     addImages: ids => this.addImages(ids),
     removeImage: (id) => { this.removeImage(id) },
     pruneImages: (ids) => { this.pruneImages(ids) },
+    addFiles: ids => this.addFiles(ids),
+    removeFile: (id) => { this.removeFile(id) },
+    pruneFiles: (ids) => { this.pruneFiles(ids) },
     submit: () => { this.submit('queue') },
   }
 
@@ -100,7 +104,8 @@ export class SessionInputShell implements SessionInput {
   private noticeSeq = 0
   private lastMirroredDraft = ''
   private imageIds: readonly DraftAttachmentId[] = []
-  /** One image-only send at a time: Enter during the Host round-trip is a no-op. */
+  private fileIds: readonly DraftFileId[] = []
+  /** One attachment-only send at a time: Enter during the Host round-trip is a no-op. */
   private imageSendInFlight = false
   private disposed = false
   /** Draft persistence mirror (chat store write; receives the clipboard projection, never display-only ranges). */
@@ -157,15 +162,52 @@ export class SessionInputShell implements SessionInput {
     this.publish()
   }
 
+  /** Append ordered file ids unless an admission transaction is locked. */
+  addFiles(ids: readonly DraftFileId[]): boolean {
+    if (this.snapshot.phase === 'adjudicating' || this.snapshot.phase === 'submitting') return false
+    if (ids.length === 0) return true
+    this.fileIds = [...this.fileIds, ...ids]
+    this.publish()
+    return true
+  }
+
+  /**
+   * Remove one file id from this draft. Busy admission phases refuse, like
+   * {@link addFiles}: a removal landing while a command submit serializes
+   * would otherwise vanish from the rail yet still ride the in-flight send.
+   */
+  removeFile(id: DraftFileId): void {
+    if (this.snapshot.phase === 'adjudicating' || this.snapshot.phase === 'submitting') return
+    const next = this.fileIds.filter(candidate => candidate !== id)
+    if (next.length === this.fileIds.length) return
+    this.fileIds = next
+    this.publish()
+  }
+
+  /**
+   * Keep only file ids that still resolve in the browser draft registry.
+   * @param available - live registry ids.
+   */
+  pruneFiles(available: readonly DraftFileId[]): void {
+    const keep = new Set(available)
+    const next = this.fileIds.filter(id => keep.has(id))
+    if (next.length === this.fileIds.length) return
+    this.fileIds = next
+    this.publish()
+  }
+
   /**
    * Clear the draft as a successful-send commit: no undo unit is recorded and
    * the undo history is cut, so Ctrl/Cmd-Z cannot resurrect sent content
    * (the command path gets the same discipline from submit-settled success).
    * @param imageIds - admitted image ids to remove from this draft.
+   * @param fileIds - admitted file ids to remove from this draft.
    */
-  commitSend(imageIds: readonly DraftAttachmentId[]): void {
-    const submitted = new Set(imageIds)
-    this.imageIds = this.imageIds.filter(id => !submitted.has(id))
+  commitSend(imageIds: readonly DraftAttachmentId[], fileIds: readonly DraftFileId[] = []): void {
+    const submittedImages = new Set(imageIds)
+    this.imageIds = this.imageIds.filter(id => !submittedImages.has(id))
+    const submittedFiles = new Set(fileIds)
+    this.fileIds = this.fileIds.filter(id => !submittedFiles.has(id))
     this.run(this.core.dispatch({ type: 'send-committed' }))
   }
 
@@ -207,14 +249,15 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = 'queue'): void {
-    if (this.snapshot.draft.trim() === '' && this.imageIds.length > 0) {
+    if (this.snapshot.draft.trim() === '' && (this.imageIds.length > 0 || this.fileIds.length > 0)) {
       if (this.snapshot.phase === 'plain' && !this.imageSendInFlight) {
         const imageIds = [...this.imageIds]
+        const fileIds = [...this.fileIds]
         this.imageSendInFlight = true
-        void this.deps.defaultSink('', imageIds, mode, new AbortController().signal).then((outcome) => {
+        void this.deps.defaultSink('', imageIds, fileIds, mode, new AbortController().signal).then((outcome) => {
           this.imageSendInFlight = false
           if (this.disposed) return
-          if (outcome.kind === 'success') this.commitSend(imageIds)
+          if (outcome.kind === 'success') this.commitSend(imageIds, fileIds)
           else if (outcome.text !== undefined) this.notify('error', outcome.text)
         }, (error: unknown) => {
           this.imageSendInFlight = false
@@ -224,11 +267,13 @@ export class SessionInputShell implements SessionInput {
       return
     }
     // Claimed pre-gate: a claim that does not declare image acceptance never
-    // submits while images are attached — one notice, everything retained.
+    // submits while images or files are attached — one notice, everything retained.
     // Enter-time adjudication applies the same policy for unclaimed lines
     // inside the command source itself.
     const before = this.snapshot
-    if (before.phase === 'claimed' && this.imageIds.length > 0 && before.claim?.images !== true) {
+    if (before.phase === 'claimed'
+      && (this.imageIds.length > 0 || this.fileIds.length > 0)
+      && before.claim?.images !== true) {
       this.notify('error', this.deps.commandImages.unsupportedNotice(before.claim?.token ?? before.draft))
       return
     }
@@ -455,9 +500,10 @@ export class SessionInputShell implements SessionInput {
    */
   private sinkSerialized(attempt: SubmitAttempt, draft: string, mode: InputSubmitMode): void {
     const imageIds = [...this.imageIds]
+    const fileIds = [...this.fileIds]
     const occurrences = this.core.state.occurrences
     if (occurrences.length === 0) {
-      this.settleSubmit(attempt, this.deps.defaultSink(draft.trim(), imageIds, mode, attempt.signal), imageIds)
+      this.settleSubmit(attempt, this.deps.defaultSink(draft.trim(), imageIds, fileIds, mode, attempt.signal), imageIds, fileIds)
       return
     }
     const inputTriggers = this.deps.inputTriggers?.()
@@ -481,7 +527,7 @@ export class SessionInputShell implements SessionInput {
           cursor = part.offset + part.length
         }
         out += draft.slice(cursor)
-        this.settleSubmit(attempt, this.deps.defaultSink(out.trim(), imageIds, mode, attempt.signal), imageIds)
+        this.settleSubmit(attempt, this.deps.defaultSink(out.trim(), imageIds, fileIds, mode, attempt.signal), imageIds, fileIds)
       },
       (error: unknown) => {
         controller.abort()
@@ -492,11 +538,12 @@ export class SessionInputShell implements SessionInput {
     )
   }
 
-  /** Settle one admission attempt; successful sends consume only their captured images. */
+  /** Settle one admission attempt; successful sends consume only their captured attachments. */
   private settleSubmit(
     attempt: SubmitAttempt,
     pending: Promise<SubmitOutcome>,
     imageIds: readonly DraftAttachmentId[] = [],
+    fileIds: readonly DraftFileId[] = [],
   ): void {
     pending.then(
       (outcome) => {
@@ -504,6 +551,10 @@ export class SessionInputShell implements SessionInput {
         if (outcome.kind === 'success' && imageIds.length > 0) {
           const submitted = new Set(imageIds)
           this.imageIds = this.imageIds.filter(id => !submitted.has(id))
+        }
+        if (outcome.kind === 'success' && fileIds.length > 0) {
+          const submitted = new Set(fileIds)
+          this.fileIds = this.fileIds.filter(id => !submitted.has(id))
         }
         this.run(this.core.dispatch({
           type: 'submit-settled',
@@ -590,7 +641,7 @@ export class SessionInputShell implements SessionInput {
 
   private compose(): InputState {
     const core = this.core.state
-    return { ...core, imageIds: this.imageIds, queue: this.deps.queue?.getSnapshot() ?? EMPTY_QUEUE }
+    return { ...core, imageIds: this.imageIds, fileIds: this.fileIds, queue: this.deps.queue?.getSnapshot() ?? EMPTY_QUEUE }
   }
 
   private publish(): void {

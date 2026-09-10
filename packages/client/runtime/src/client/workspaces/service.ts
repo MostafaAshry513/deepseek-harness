@@ -240,13 +240,78 @@ export class WorkspaceRuntime implements IWorkspaces {
 
   /**
    * Open a filesystem path with the Host operating system's default application.
+   * When the Host can reach no user-visible desktop, the file is fetched and
+   * opened by the browser itself, so the gesture works on any operating
+   * system the user is on (the native hand-off stays preferred where one
+   * exists).
    * @param path - absolute or host-resolvable path.
    */
   async openPath(path: string): Promise<void> {
     const response = await this.api.host.openPath({ path })
     if (!response.result.ok) {
+      if (response.result.error.code === 'native-open-unavailable') {
+        await this.openInBrowser(path)
+        return
+      }
       throw new Error(`path open failed: ${response.result.error.message}`)
     }
+  }
+
+  /**
+   * Read one host file for browser-side use (contents and a media hint).
+   * @param path - absolute host path.
+   * @returns the file's base name, base64 bytes, and a browser media hint when known.
+   */
+  async readFile(path: string): Promise<{ name: string; dataBase64: string; mediaType?: string }> {
+    const response = await this.api.host.readFile({ path })
+    if (!response.result.ok) {
+      throw new Error(`file read failed: ${response.result.error.message}`)
+    }
+    return response.result.value
+  }
+
+  /** Fetch and open one host file in the browser (new tab, or a download fallback). */
+  private async openInBrowser(path: string): Promise<void> {
+    const { name, dataBase64, mediaType } = await this.readFile(path)
+    const binary = atob(dataBase64)
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+    const blob = new Blob([bytes], mediaType === undefined ? {} : { type: mediaType })
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      throw new Error('browser file opening is unavailable in this environment')
+    }
+    const url = URL.createObjectURL(blob)
+    try {
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        if (window.open(url, '_blank', 'noopener') !== null) return
+      }
+      if (typeof document !== 'undefined') {
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = name
+        anchor.click()
+        return
+      }
+      throw new Error('browser file opening is unavailable in this environment')
+    } finally {
+      setTimeout(() => { URL.revokeObjectURL(url) }, 60_000)
+    }
+  }
+
+  /**
+   * Upload one file into the Host working directory (the same root the Host
+   * persists sessions and runs tools in); the Host owns the target folder,
+   * the browser supplies only a single path-segment name.
+   * @param name - single non-blank path segment (no separators).
+   * @param dataBase64 - base64-encoded file bytes.
+   * @returns the written absolute Host path.
+   */
+  async uploadFile(name: string, dataBase64: string): Promise<string> {
+    const response = await this.api.host.uploadFile({ name, data: dataBase64 })
+    if (!response.result.ok) {
+      throw new Error(`file upload failed: ${response.result.error.message}`)
+    }
+    return response.result.value.path
   }
 
   /**

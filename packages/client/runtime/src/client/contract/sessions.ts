@@ -94,6 +94,11 @@ export interface ISessions {
    * @returns the child session id.
    * @throws when the fork fails, or when a requested child-title rename fails after creation.
    */
+  /**
+   * Create one session in a workspace (or with an explicit cwd) and return its
+   * id; used by the rewrite flow to begin a fresh conversation.
+   */
+  create(opts?: { workspaceId?: string; cwd?: string; sessionId?: SessionId }): Promise<SessionId>
   fork(opts: { sessionId: SessionId; atSeq?: number; increaseTitle?: boolean }): Promise<SessionId>
   /**
    * Register a per-session standard-props provider (hooks become `use<Name>`

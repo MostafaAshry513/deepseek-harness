@@ -7,6 +7,11 @@
 
 import { SettingsProvider, type SettingsNamespace } from '../src/index.ts'
 
+/** Whether a stored value is a plain object for derivation purposes. */
+function isMapLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** In-memory provider exposing the protected provider hooks to tests. */
 export class MemorySettings extends SettingsProvider {
   /** Raw document the provider "storage" currently holds. */
@@ -38,12 +43,22 @@ export class MemorySettings extends SettingsProvider {
     return Promise.resolve(structuredClone(this.doc))
   }
 
-  protected async persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+  protected async persist(
+    ns: SettingsNamespace,
+    _section: Record<string, unknown>,
+    derive: (base: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     if (this.persistDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, this.persistDelayMs))
     }
-    this.persisted.push({ ns, section: structuredClone(section) })
-    this.doc[ns] = structuredClone(section)
+    // Storage is this same in-memory document, so deriving from it cannot
+    // differ from the caller's section; do it anyway to exercise the same
+    // contract a reconciling provider follows.
+    const base = isMapLike(this.doc[ns]) ? this.doc[ns] : {}
+    const stored = derive(base)
+    this.persisted.push({ ns, section: structuredClone(stored) })
+    this.doc[ns] = structuredClone(stored)
+    return stored
   }
 
   /** Simulate an external storage change reaching the provider. */

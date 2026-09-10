@@ -98,6 +98,33 @@ export class TestWorkspaces implements IWorkspaces {
   }
 
   /**
+   * Upload a file to the host working directory (recorded). The default
+   * echoes a path under the test fixture root.
+   * @param name - single path segment.
+   * @param dataBase64 - base64-encoded file bytes.
+   * @returns the written host path.
+   */
+  async uploadFile(name: string, _dataBase64: string): Promise<string> {
+    this.calls.push({ method: 'uploadFile', args: [name, _dataBase64] })
+    const stub = this.stubs.get('uploadFile')
+    if (stub !== undefined) return await (stub(name, _dataBase64) as Promise<string>)
+    return `/tmp/test/${name}`
+  }
+
+  /**
+   * Read one host file for browser-side use (recorded). The default echoes
+   * a small fixture text file.
+   * @param path - absolute host path.
+   * @returns base name, base64 bytes, and a text media hint.
+   */
+  async readFile(path: string): Promise<{ name: string; dataBase64: string; mediaType?: string }> {
+    this.calls.push({ method: 'readFile', args: [path] })
+    const stub = this.stubs.get('readFile')
+    if (stub !== undefined) return await (stub(path) as { name: string; dataBase64: string; mediaType?: string })
+    return { name: path.split('/').pop() ?? 'file', dataBase64: 'aGVsbG8=', mediaType: 'text/plain' }
+  }
+
+  /**
    * Directory picker (recorded). The default cancels (null); stub to select.
    * @returns the picked path, or null.
    */

@@ -16,6 +16,13 @@ import type { InputSubmitMode } from '../contract/composer-submission.ts'
 
 /** Browser-runtime identity of one unsent image draft. */
 export type DraftAttachmentId = Branded<'DraftAttachmentId'>
+/** Browser-runtime identity of one unsent file draft (bytes stay in ConversationController). */
+export type DraftFileId = Branded<'DraftFileId'>
+/** One runtime-owned drafted file (browser File; no object URL needed). */
+export interface DraftFileEntry {
+  readonly id: DraftFileId
+  readonly file: File
+}
 
 /**
  * The scoped-event application verbs: the hub's bail listeners call these,
@@ -39,6 +46,12 @@ export interface SessionInput extends InputTarget {
   removeImage(id: DraftAttachmentId): void
   /** Drop ids whose browser-owned objects no longer exist. */
   pruneImages(ids: readonly DraftAttachmentId[]): void
+  /** Append ordered browser-owned file ids; busy admission phases refuse. */
+  addFiles(ids: readonly DraftFileId[]): boolean
+  /** Remove one browser-owned file id; busy admission phases refuse. */
+  removeFile(id: DraftFileId): void
+  /** Drop ids whose browser-owned objects no longer exist. */
+  pruneFiles(ids: readonly DraftFileId[]): void
   /**
    * THE complexity sink: enter adjudication, submit transaction, and the default sink live inside.
    * @param mode - delivery intent retained through asynchronous adjudication and serialization.
@@ -79,6 +92,12 @@ export interface InputActions {
   removeImage(id: DraftAttachmentId): void
   /** Drop ids whose browser-owned objects no longer exist. */
   pruneImages(ids: readonly DraftAttachmentId[]): void
+  /** Append ordered browser-owned file ids; busy admission phases refuse. */
+  addFiles(ids: readonly DraftFileId[]): boolean
+  /** Remove one browser-owned file id; busy admission phases refuse. */
+  removeFile(id: DraftFileId): void
+  /** Drop ids whose browser-owned objects no longer exist. */
+  pruneFiles(ids: readonly DraftFileId[]): void
   /** Enter submission (adjudication / claim transaction / default sink inside). */
   submit(): void
 }
@@ -214,6 +233,8 @@ export interface InputState {
   readonly draft: string
   /** Ordered runtime-only image ids; bytes and URLs stay in ConversationController. */
   readonly imageIds: readonly DraftAttachmentId[]
+  /** Ordered runtime-only file ids; bytes stay in ConversationController. */
+  readonly fileIds: readonly DraftFileId[]
   /** Monotonic draft revision (span CAS compares against this). */
   readonly draftRev: number
   readonly phase: 'plain' | 'adjudicating' | 'claimed' | 'submitting'

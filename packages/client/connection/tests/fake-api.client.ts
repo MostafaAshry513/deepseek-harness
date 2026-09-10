@@ -84,6 +84,10 @@ export class FakeApiClient implements IApiClient {
     () => Promise.resolve(ok({ path: null }))
   onOpenPath: (payload: unknown) => Promise<RpcResponse<{ opened: true }>> =
     () => Promise.resolve(ok({ opened: true as const }))
+  onUploadFile: (payload: unknown) => Promise<RpcResponse<{ path: string }>> =
+    (payload: unknown) => Promise.resolve(ok({ path: `/f/${(payload as { name: string }).name}` }))
+  onReadFile: (payload: unknown) => Promise<RpcResponse<{ name: string; dataBase64: string; mediaType?: string }>> =
+    (payload: unknown) => Promise.resolve(ok({ name: (payload as { path: string }).path.split('/').pop() ?? 'file', dataBase64: 'aGk=' }))
 
   onListDirectory: (payload: unknown) => Promise<RpcResponse<{
     path: string
@@ -147,6 +151,8 @@ export class FakeApiClient implements IApiClient {
     listDirectory: payload => this.record('host.listDirectory', payload, this.onListDirectory(payload)),
     createDirectory: payload => this.record('host.createDirectory', payload, this.onCreateDirectory(payload)),
     openPath: payload => this.record('host.openPath', payload, this.onOpenPath(payload)),
+    uploadFile: payload => this.record('host.uploadFile', payload, this.onUploadFile(payload)),
+    readFile: payload => this.record('host.readFile', payload, this.onReadFile(payload)),
   }
 
   readonly workspace: IApiClient['workspace'] = {

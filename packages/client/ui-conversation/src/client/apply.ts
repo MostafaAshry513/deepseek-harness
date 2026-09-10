@@ -18,13 +18,15 @@ import type {
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createChatStore } from './stores.ts'
-import { ConversationController, UnsupportedImageMediaTypeError } from './service.ts'
+import { ConversationController, DraftFileTooLargeError, MAX_DRAFT_FILE_BYTES, UnsupportedImageMediaTypeError } from './service.ts'
 import type { IConversation } from './service.ts'
 import { ComposerBlockRegistry } from './input/blocks.ts'
 import type { ComposerBlock } from './input/blocks.ts'
 import { InputHub } from './input/hub.ts'
 import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
 import { InputBar } from './skeleton/InputBar.tsx'
+import { UploadButton } from './input/UploadButton.tsx'
+import type { UploadButtonInjected } from './input/UploadButton.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { ChatView } from './chat/ChatView.tsx'
@@ -285,6 +287,7 @@ export function apply(ctx: Context): void {
     // register.
     children: {
       'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' },
+      'conversation.input.upload': { kind: 'single', scope: 'session-maybe' },
       'conversation.input.plan': { kind: 'single', scope: 'session' },
       'conversation.input.model': { kind: 'single', scope: 'session' },
     },
@@ -295,6 +298,9 @@ export function apply(ctx: Context): void {
           addImages: undefined,
           removeImage: undefined,
           draftImages: undefined,
+          addFiles: undefined,
+          removeFile: undefined,
+          draftFiles: undefined,
           resolveSubmitMode: (running, gesture, steeringAvailable) =>
             submissionPolicy.resolve(running, gesture, steeringAvailable),
           toggleCommandMenu: undefined,
@@ -329,6 +335,25 @@ export function apply(ctx: Context): void {
           shell.removeImage(id)
         },
         draftImages: ids => conversation.draftImages(ids),
+        addFiles: (files) => {
+          try {
+            const entries = conversation.createDraftFiles(files)
+            if (!shell.addFiles(entries.map(entry => entry.id))) {
+              conversation.releaseDraftFiles(entries)
+            }
+            return null
+          } catch (error: unknown) {
+            if (error instanceof DraftFileTooLargeError) {
+              return t('file.tooLarge', { limit: String(MAX_DRAFT_FILE_BYTES / 1024 / 1024) })
+            }
+            return error instanceof Error ? error.message : String(error)
+          }
+        },
+        removeFile: (id) => {
+          conversation.releaseDraftFile(id)
+          shell.removeFile(id)
+        },
+        draftFiles: ids => conversation.draftFiles(ids),
         resolveSubmitMode: (running, gesture, steeringAvailable) =>
           submissionPolicy.resolve(running, gesture, steeringAvailable),
         toggleCommandMenu: inputTriggers === undefined
@@ -363,6 +388,43 @@ export function apply(ctx: Context): void {
       }
     },
   }, InputBar)
+
+  // The composer's upload action: picked files become draft attachments —
+  // they stay on the browser until the message is sent, when the sink
+  // uploads each into the Host working directory and appends its path to
+  // the message.
+  slots.register({
+    name: 'conversation.input.upload',
+    locale: NS,
+    inject: (sessionId: SessionId | undefined): UploadButtonInjected => {
+      if (sessionId === undefined) {
+        return { addFiles: undefined, removeFile: undefined, draftFiles: undefined }
+      }
+      const conversation = concreteConversation(ctx)
+      const shell = inputHub.shell(sessionId)
+      return {
+        addFiles: (files) => {
+          try {
+            const entries = conversation.createDraftFiles(files)
+            if (!shell.addFiles(entries.map(entry => entry.id))) {
+              conversation.releaseDraftFiles(entries)
+            }
+            return null
+          } catch (error: unknown) {
+            if (error instanceof DraftFileTooLargeError) {
+              return t('file.tooLarge', { limit: String(MAX_DRAFT_FILE_BYTES / 1024 / 1024) })
+            }
+            return error instanceof Error ? error.message : String(error)
+          }
+        },
+        removeFile: (id) => {
+          conversation.releaseDraftFile(id)
+          shell.removeFile(id)
+        },
+        draftFiles: ids => conversation.draftFiles(ids),
+      }
+    },
+  }, UploadButton)
 
   // The approval takeover: a selector-routed entry of the chain this package
   // just declared (the ui-user-questions registration pattern; the entry lives here
@@ -400,6 +462,30 @@ export function apply(ctx: Context): void {
         openFile: (path) => {
           const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
           return workspaces.openPath(resolveWorkspacePath(cwd, path))
+        },
+        readFile: (path) => workspaces.readFile(path),
+        openExternally: (path) => workspaces.openPath(path),
+        rewriteMessage: async (cutSeq, text) => {
+          // No earlier point to fork from (the edited message is the session's
+          // first): start a fresh session in the same workspace instead, so
+          // the rewrite still works by beginning again with the edited text.
+          const workspaceId = workspaces.list.getSnapshot().items
+            .find(item => item.sessionIds.includes(sessionId))?.workspaceId
+          const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
+          const childId = cutSeq === undefined
+            ? await sessions.create(
+              workspaceId === undefined && cwd === undefined
+                ? {}
+                : { ...(workspaceId === undefined ? {} : { workspaceId }), ...(cwd === undefined ? {} : { cwd }) },
+            )
+            : await sessions.fork({ sessionId, atSeq: cutSeq, increaseTitle: true })
+          const child = sessions.binding(childId)?.session
+          if (child === undefined) throw new Error('rewriteMessage: fork child is not locally addressable')
+          const admitted = await child.prompt([{ type: 'text', text }], 'queue')
+          if (!admitted.ok) {
+            throw new Error(`rewriteMessage failed: ${admitted.error.code}: ${admitted.error.message}`)
+          }
+          sessions.open(childId)
         },
         loadOlder: () => { void scoped.loadOlder() },
         loadImage: attachment => conversation.resolveImage(sessionId, attachment),

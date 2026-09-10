@@ -78,6 +78,8 @@ function scriptedApi(overrides: {
       listDirectory: r => ok(r, { path: '/t', home: '/t', crumbs: [], entries: [], truncated: false }),
       createDirectory: r => ok(r, { path: '/t/new' }),
       openPath: r => ok(r, { opened: true as const }),
+      uploadFile: r => ok(r, { path: `/t/${r.payload.name}` }),
+      readFile: r => ok(r, { name: r.payload.path.split('/').pop() ?? 'file', dataBase64: 'aGk=' }),
       ...overrides.host,
     },
     workspace: {

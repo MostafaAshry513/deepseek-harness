@@ -95,4 +95,28 @@ export interface HostApi {
     request: RpcRequest<{ path: string }>,
     signal: AbortSignal,
   ): Promise<RpcResponse<{ opened: true }>>
+
+  /**
+   * Write one uploaded file into the Host working directory — the same root
+   * the Host uses for session persistence and tool execution. The browser
+   * supplies only a single path-segment name, never a path: the target
+   * folder is the Host's own cwd, so no browser payload can select an
+   * arbitrary filesystem target. The decoded payload is bounded host-side.
+   */
+  uploadFile(
+    request: RpcRequest<{ name: string; data: string }>,
+    signal: AbortSignal,
+  ): Promise<RpcResponse<{ path: string }>>
+
+  /**
+   * Read one Host-resolved file for browser-side opening. The path is
+   * client-resolved exactly like `openPath`'s; the decoded payload is bounded
+   * host-side. Serves the fallback when no user-visible desktop can receive
+   * the native hand-off, so an "open" gesture opens in the user's browser on
+   * any operating system.
+   */
+  readFile(
+    request: RpcRequest<{ path: string }>,
+    signal: AbortSignal,
+  ): Promise<RpcResponse<{ name: string; dataBase64: string; mediaType?: string }>>
 }

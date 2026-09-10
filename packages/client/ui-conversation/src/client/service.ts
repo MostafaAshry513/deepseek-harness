@@ -18,7 +18,7 @@ import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attach
 import type { ComposerAttachment } from './contract/slots.ts'
 import type { QueueAction, QueueItemId } from './contract/queue.ts'
 import type { ComposerBlocks } from './input/blocks.ts'
-import type { DraftAttachmentId, SessionInputResolver } from './input/contract.ts'
+import type { DraftAttachmentId, DraftFileEntry, DraftFileId, SessionInputResolver } from './input/contract.ts'
 import type { InputSubmitMode } from './contract/composer-submission.ts'
 
 /**
@@ -59,11 +59,23 @@ export interface IConversation {
   loadOlder(): Promise<void>
 }
 
+function safeRandomUUID(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  view.setUint8(6, (view.getUint8(6) & 0x0f) | 0x40)
+  view.setUint8(8, (view.getUint8(8) & 0x3f) | 0x80)
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 /** Create one browser-only draft descriptor; only its id enters input state. */
 function browserDraftAttachment(file: File): ComposerAttachment {
   return {
     kind: 'image',
-    id: crypto.randomUUID() as DraftAttachmentId,
+    id: safeRandomUUID() as DraftAttachmentId,
     previewUrl: URL.createObjectURL(file),
     file,
   }
@@ -88,6 +100,21 @@ export class UnsupportedImageMediaTypeError extends Error {
   }
 }
 
+/** Browser-declared file over the upload bound, localized by the UI boundary. */
+export class DraftFileTooLargeError extends Error {
+  readonly bytes: number
+
+  /** @param bytes - the refused file's size in bytes. */
+  constructor(bytes: number) {
+    super(`file exceeds the ${bytes}-byte bound`)
+    this.name = 'DraftFileTooLargeError'
+    this.bytes = bytes
+  }
+}
+
+/** Decoded-size bound for one drafted file, mirrored from the Host gateway. */
+export const MAX_DRAFT_FILE_BYTES = 32 * 1024 * 1024
+
 /** Scope-addressed conversation service (root singleton, provided as `conversation`). */
 export class ConversationController extends Service implements IConversation {
   /** The per-session input machine registry (SessionInputResolver face). */
@@ -95,6 +122,7 @@ export class ConversationController extends Service implements IConversation {
   /** The per-session composer-block registry. */
   readonly blocks: ComposerBlocks
   private readonly draftAttachments = new Map<DraftAttachmentId, ComposerAttachment>()
+  private readonly draftedFiles = new Map<DraftFileId, DraftFileEntry>()
   private readonly imageUrls = new Map<string, ImageUrlEntry>()
   private readonly imageGenerations = new Map<SessionId, number>()
   private readonly createdImageUrls = new Set<string>()
@@ -116,6 +144,7 @@ export class ConversationController extends Service implements IConversation {
       for (const url of this.createdImageUrls) revokePreview(url)
       this.createdImageUrls.clear()
       this.draftAttachments.clear()
+      this.draftedFiles.clear()
       this.imageUrls.clear()
       this.imageGenerations.clear()
     }, 'conversation attachment URL cache')
@@ -134,10 +163,14 @@ export class ConversationController extends Service implements IConversation {
   }
 
   /**
-   * Submit ordered draft images with text through one host admission.
+   * Submit ordered draft images and files with text through one host admission.
+   * Drafted files are uploaded into the Host working directory first and the
+   * written paths are appended as lines to the prompt text, so the model sees
+   * the file locations with this message.
    * @param session - target session.
    * @param text - serialized prompt text.
    * @param imageIds - ordered draft-local attachment ids.
+   * @param fileIds - ordered draft-local file ids.
    * @param mode - queue or steer delivery selected by composer policy.
    * @param signal - optional cancellation for the complete Host admission.
    * @returns the Host admission outcome; local attachment preparation failures reject.
@@ -146,6 +179,7 @@ export class ConversationController extends Service implements IConversation {
     session: SessionFace,
     text: string,
     imageIds: readonly DraftAttachmentId[],
+    fileIds: readonly DraftFileId[],
     mode: InputSubmitMode,
     signal?: AbortSignal,
   ): Promise<SubmitOutcome> {
@@ -153,12 +187,79 @@ export class ConversationController extends Service implements IConversation {
     if (attachments.length !== imageIds.length) {
       throw new Error('conversation.sendSession: one or more draft images are no longer available')
     }
+    const files = this.draftFiles(fileIds)
+    if (files.length !== fileIds.length) {
+      throw new Error('conversation.sendSession: one or more drafted files are no longer available')
+    }
+    if (files.length > 0) {
+      const workspaces = this.ctx.get('workspaces')
+      if (workspaces === undefined) {
+        throw new Error('conversation.sendSession: workspaces service unavailable')
+      }
+      const paths = await Promise.all(files.map(async (entry) => (
+        workspaces.uploadFile(
+          nativeUploadName(entry.file.name),
+          bytesToBase64(new Uint8Array(await entry.file.arrayBuffer())),
+        )
+      )))
+      const lines = paths.map(path => `已上传文件: ${path}`).join('\n')
+      text = text === '' ? lines : `${text}\n${lines}`
+      signal?.throwIfAborted()
+    }
     const uploaded = await this.serializeImages(attachments.map(attachment => attachment.file))
     const content = [...uploaded, ...(text === '' ? [] : [{ type: 'text' as const, text }])]
     const result = await session.prompt(content, mode, signal)
     if (!result.ok) return { kind: 'error' }
     this.releaseDraftImages(attachments)
+    this.releaseDraftFiles(files)
     return { kind: 'success' }
+  }
+
+  /**
+   * Create runtime-only draft files after the size bound check.
+   * @param files - browser files to register.
+   * @returns ordered draft entries.
+   */
+  createDraftFiles(files: readonly File[]): readonly DraftFileEntry[] {
+    return files.map((file) => {
+      if (file.size > MAX_DRAFT_FILE_BYTES) throw new DraftFileTooLargeError(file.size)
+      const entry: DraftFileEntry = {
+        id: safeRandomUUID() as DraftFileId,
+        file,
+      }
+      this.draftedFiles.set(entry.id, entry)
+      return entry
+    })
+  }
+
+  /**
+   * Resolve ordered input-state ids to runtime-owned drafted files.
+   * @param ids - draft file ids.
+   * @returns entries that remain live, in requested order.
+   */
+  draftFiles(ids: readonly DraftFileId[]): readonly DraftFileEntry[] {
+    const entries: DraftFileEntry[] = []
+    for (const id of ids) {
+      const entry = this.draftedFiles.get(id)
+      if (entry !== undefined) entries.push(entry)
+    }
+    return entries
+  }
+
+  /**
+   * Release one browser-owned drafted file.
+   * @param id - draft file id.
+   */
+  releaseDraftFile(id: DraftFileId): void {
+    this.draftedFiles.delete(id)
+  }
+
+  /**
+   * Release a set of browser-owned drafted files (successful-send cleanup).
+   * @param entries - entries to release.
+   */
+  releaseDraftFiles(entries: readonly DraftFileEntry[]): void {
+    for (const entry of entries) this.draftedFiles.delete(entry.id)
   }
 
   /**
@@ -370,4 +471,10 @@ function bytesToBase64(data: Uint8Array): string {
 
 function revokePreview(url: string): void {
   if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+}
+
+/** Single path-segment upload name from a browser file name. */
+function nativeUploadName(name: string): string {
+  const segment = name.split(/[\\/]/).pop() ?? ''
+  return segment === '' || segment === '.' || segment === '..' ? 'upload' : segment
 }

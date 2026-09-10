@@ -7,6 +7,7 @@ import { SubagentHeaderLineage, type SubagentCatalogInjected } from './SubagentH
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
+import { SubagentDock, type SubagentDockInjected } from './SubagentDock.tsx'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { en, NS, zh, type SubagentKey } from './locales.ts'
 
@@ -74,4 +75,32 @@ export function apply(ctx: ClientContext): void {
       select: selectReadOnlySubagent,
     }, SubagentReadOnlyComposer),
   )
+  ctx.plugin(subagentDockEntry)
+}
+
+/**
+ * Task-list postured sub-agent strip (QueueDock posture): a count chip over
+ * the current session's sub-agents; each row switches the main view.
+ */
+export const subagentDockEntry = {
+  name: 'conversation-subagent-dock',
+  inject: ['slots', 'sessions'],
+  /**
+   * Register the strip after the todo entry; the queue terminal entry keeps a
+   * higher order.
+   * @param ctx - registrant context (disposal rides ctx.effect inside slots.register).
+   */
+  apply(ctx: ClientContext): void {
+    const sessions = ctx.sessions
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+      name: 'conversation.input.dock',
+      id: 'subagents',
+      order: 1,
+      locale: NS,
+      inject: (_sessionId: SessionId): SubagentDockInjected => ({
+        openChild(address) { sessions.openSubagent(address) },
+        refresh(parentSessionId) { void sessions.refreshSubagents(parentSessionId) },
+      }),
+    }, SubagentDock))
+  },
 }

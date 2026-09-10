@@ -360,6 +360,17 @@ describe('WorkspaceRuntime', () => {
     await expect(workspaces.openPath('/missing')).rejects.toThrow(/path open failed/)
   })
 
+  it('uploads a file through the host and reports the written path', async () => {
+    const ctx = new Context()
+    const api = new FakeApiClient()
+    const sessions = new SessionRuntime(ctx, api, fakeRemote())
+    const workspaces = new WorkspaceRuntime(ctx, api, sessions)
+    await expect(workspaces.uploadFile('notes.md', 'aGVsbG8=')).resolves.toBe('/f/notes.md')
+    expect(api.callsOf('host.uploadFile')).toEqual([{ name: 'notes.md', data: 'aGVsbG8=' }])
+    api.onUploadFile = () => Promise.resolve(err({ code: 'internal', message: 'disk full', details: {} }))
+    await expect(workspaces.uploadFile('notes.md', 'aGVsbG8=')).rejects.toThrow(/file upload failed/)
+  })
+
   it('deletes a Workspace or preserves it when the Host rejects deletion', async () => {
     const ctx = new Context()
     const api = new FakeApiClient()

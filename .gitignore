@@ -39,3 +39,8 @@ apps/web/dist/
 worktrees/
 .agents/worktrees/
 .typert-*/
+.generated-model-*/
+.generated-schema-*/
+.generated-tools-*/
+.rendered-model-*/
+.explicit-service-*/

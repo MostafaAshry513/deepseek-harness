@@ -59,6 +59,20 @@ export interface IWorkspaces {
    */
   openPath(path: string): Promise<void>
   /**
+   * Upload one file into the Host working directory; the Host owns the target
+   * folder and the browser supplies only a single path-segment name.
+   * @param name - single non-blank path segment (no separators).
+   * @param dataBase64 - base64-encoded file bytes.
+   * @returns the written absolute Host path.
+   */
+  uploadFile(name: string, dataBase64: string): Promise<string>
+  /**
+   * Read one host-resolved file (contents + a media hint) for browser-side use.
+   * @param path - absolute host path.
+   * @returns the file's base name, base64 bytes, and a media hint when known.
+   */
+  readFile(path: string): Promise<{ name: string; dataBase64: string; mediaType?: string }>
+  /**
    * Rename a Workspace.
    * @param workspaceId - target workspace.
    * @param title - the new display title.

@@ -29,4 +29,10 @@ export interface ChatStoreState {
    * persisted snapshots from before this field rehydrate without it.
    */
   inspect: { callId: CallId } | null
+  /**
+   * In-app file preview target: chat writes the path to reveal, the viewer
+   * clears it on close. Read with `?? null` — persisted snapshots from before
+   * this field rehydrate without it.
+   */
+  filePreview: { path: string } | null
 }

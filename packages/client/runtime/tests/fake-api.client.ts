@@ -118,6 +118,10 @@ export class FakeApiClient implements IApiClient {
     () => Promise.resolve(ok({ path: null }))
   onOpenPath: (payload: unknown) => Promise<RpcResponse<{ opened: true }>> =
     () => Promise.resolve(ok({ opened: true as const }))
+  onUploadFile: (payload: unknown) => Promise<RpcResponse<{ path: string }>> =
+    (payload: unknown) => Promise.resolve(ok({ path: `/f/${(payload as { name: string }).name}` }))
+  onReadFile: (payload: unknown) => Promise<RpcResponse<{ name: string; dataBase64: string; mediaType?: string }>> =
+    (payload: unknown) => Promise.resolve(ok({ name: (payload as { path: string }).path.split('/').pop() ?? 'file', dataBase64: 'aGk=' }))
 
   onListDirectory: (payload: unknown) => Promise<RpcResponse<{
     path: string
@@ -181,6 +185,8 @@ export class FakeApiClient implements IApiClient {
     listDirectory: (payload: unknown) => this.record('host.listDirectory', payload, this.onListDirectory(payload)),
     createDirectory: (payload: unknown) => this.record('host.createDirectory', payload, this.onCreateDirectory(payload)),
     openPath: (payload: unknown) => this.record('host.openPath', payload, this.onOpenPath(payload)),
+    uploadFile: (payload: unknown) => this.record('host.uploadFile', payload, this.onUploadFile(payload)),
+    readFile: (payload: unknown) => this.record('host.readFile', payload, this.onReadFile(payload)),
   }
 
   // The archive-set field defaults at the binding below so list stubs keep

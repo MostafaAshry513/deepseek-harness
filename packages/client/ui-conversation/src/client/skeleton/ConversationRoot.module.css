@@ -368,3 +368,46 @@
 .root[data-phase='settling'] .composerSeat {
   visibility: hidden;
 }
+
+
+.backToMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  flex: none;
+}
+
+.backToMain:hover {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+
+/* Narrow screens: keep the title row on ONE line — shorter crumbs, and the
+   back-to-main pill collapses to its arrow so nothing overlaps. */
+@media (max-width: 720px) {
+  .crumb {
+    max-width: 100px;
+    padding: 3px 6px;
+  }
+
+  .crumbSubagent {
+    font-size: 12px;
+  }
+
+  .backToMain {
+    padding: 3px 6px;
+  }
+
+  .backToMainText {
+    display: none;
+  }
+}

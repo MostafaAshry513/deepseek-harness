@@ -153,6 +153,10 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
   const { set, source } = makeSource(init)
   const openDetails = vi.fn<(t: SelectionTarget) => void>()
   const openFile = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined)
+  const readFile = vi.fn<(path: string) => Promise<{ name: string; dataBase64: string; mediaType?: string }>>()
+    .mockResolvedValue({ name: 'a.txt', dataBase64: 'aGVsbG8=', mediaType: 'text/plain' })
+  const openExternally = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined)
+  const rewriteMessage = vi.fn<(cutSeq: number | undefined, text: string) => Promise<void>>().mockResolvedValue(undefined)
   const loadOlder = vi.fn()
   const inspectCall = vi.fn<(callId: string) => void>()
   // In-memory scroll memory matching the apply.ts per-session map contract.
@@ -274,6 +278,9 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
       addImages: () => true,
       removeImage: () => {},
       pruneImages: () => {},
+      addFiles: () => true,
+      removeFile: () => {},
+      pruneFiles: () => {},
       submit: () => {},
     },
     useStore: bindSnapshotSelector(chat),
@@ -282,6 +289,9 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
     SessionProvider: SessionProviderStub,
     openDetails,
     openFile,
+    readFile,
+    openExternally,
+    rewriteMessage,
     loadOlder,
     loadImage: vi.fn(() => Promise.reject(new Error('not used'))),
     inspectCall,
@@ -294,7 +304,7 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
   }
   const setSelection = (next: SelectionTarget | null): void => { chat.actions.select(next) }
   return {
-    set, ChatView, props, openDetails, openFile, loadOlder, inspectCall,
+    set, ChatView, props, openDetails, openFile, readFile, rewriteMessage, loadOlder, inspectCall,
     chatScroll, forkAt, setSelection, toolOwners,
   }
 }
@@ -950,7 +960,7 @@ describe('ChatView', () => {
     expect(status.textContent).toMatch(/^Deep diving\.\.\.2分0\d秒$/)
   })
 
-  it('hands each ordered root call to the keyed business-node slot', () => {
+  it('hands each ordered root call to the keyed business-node slot', async () => {
     const block = toolResult(3, 'a')
     const h = makeHarness({ nodes: [block] })
     const calls: { key: string; owner: object; entryKey?: string }[] = []
@@ -968,10 +978,26 @@ describe('ChatView', () => {
     const owner = calls[0]?.owner as RoutedChatNodeOwner
     expect((owner.node.data as { readonly root: ToolCallBlock }).root).toBe(block)
     expect(owner.openFile).not.toBe(h.openFile)
-    owner.openFile('src/a.ts')
-    expect(h.openFile).toHaveBeenCalledWith('src/a.ts')
+    // The primary gesture opens the in-app viewer, not the host hand-off.
+    await act(async () => { owner.openFile('src/a.ts') })
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'a.txt' })).toBeTruthy()
+    })
+    expect(h.openFile).not.toHaveBeenCalled()
     expect(owner.inspectCall).toBe(h.inspectCall)
   })
+
+  /**
+   * Open the in-app viewer for one tool-owner file link, then click its
+   * "open outside" action to drive the Host hand-off flow.
+   */
+  async function openFileOutside(h: ReturnType<typeof makeHarness>, path: string): Promise<void> {
+    await act(async () => { h.toolOwners[0]!.openFile(path) })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '在浏览器中打开' })).toBeTruthy()
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '在浏览器中打开' })) })
+  }
 
   it('shows a Host open refusal with the reason and retries the same path', async () => {
     const openFile = vi.fn<(path: string) => Promise<void>>()
@@ -980,18 +1006,90 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('src/a.ts') })
+    await openFileOutside(h, 'src/a.ts')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件' })).toBeTruthy()
     })
     expect(screen.getByRole('dialog', { name: '无法打开文件' }).textContent).toContain('xdg-open is not available')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('dialog', { name: '无法打开文件' })).toBeNull()
     })
     expect(openFile).toHaveBeenCalledTimes(2)
     expect(openFile).toHaveBeenNthCalledWith(1, 'src/a.ts')
     expect(openFile).toHaveBeenNthCalledWith(2, 'src/a.ts')
+  })
+
+  it('rewrites a past user message: fork before its turn, resend the edited text', async () => {
+    const h = makeHarness({
+      nodes: [{
+        kind: 'user', seq: 4, time: 1_000,
+        content: [{ type: 'text', text: 'how are you' }] as never,
+        source: null,
+        turn: 2,
+      } as never],
+      turnEnds: new Map([[1, 3], [2, 9]]),
+    })
+    h.props.renderSlot = ((key: string, owner: object) => {
+      const routed = owner as { node?: { kind?: string } }
+      if (key !== 'conversation.chat.node' || routed.node?.kind !== 'user') return null
+      const nodeProps = { ...h.props, ...owner, useTurnData: (() => undefined) as never } as unknown
+      return <UserMessageNodeView {...nodeProps as ChatNodeViewProps<'user'>} />
+    }) as ChatViewSlotProps['renderSlot']
+    render(<h.ChatView {...h.props} />)
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const area = screen.getByRole('textbox')
+    expect((area as HTMLTextAreaElement).value).toBe('how are you')
+    fireEvent.change(area, { target: { value: 'what is up' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(h.rewriteMessage).toHaveBeenCalledWith(3, 'what is up'))
+  })
+
+  it('rewrites the first message through a fresh session', async () => {
+    const h = makeHarness({
+      nodes: [{
+        kind: 'user', seq: 2, time: 1_000,
+        content: [{ type: 'text', text: 'hello' }] as never,
+        source: null,
+        turn: 1,
+      } as never],
+      turnEnds: new Map([[1, 5]]),
+    })
+    h.props.renderSlot = ((key: string, owner: object) => {
+      const routed = owner as { node?: { kind?: string } }
+      if (key !== 'conversation.chat.node' || routed.node?.kind !== 'user') return null
+      const nodeProps = { ...h.props, ...owner, useTurnData: (() => undefined) as never } as unknown
+      return <UserMessageNodeView {...nodeProps as ChatNodeViewProps<'user'>} />
+    }) as ChatViewSlotProps['renderSlot']
+    render(<h.ChatView {...h.props} />)
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(h.rewriteMessage).toHaveBeenCalledWith(undefined, 'hello')
+    })
+  })
+
+  it('cancels the rewrite dialog without resending', async () => {
+    const h = makeHarness({
+      nodes: [{
+        kind: 'user', seq: 4, time: 1_000,
+        content: [{ type: 'text', text: 'how are you' }] as never,
+        source: null,
+        turn: 2,
+      } as never],
+      turnEnds: new Map([[1, 3], [2, 9]]),
+    })
+    h.props.renderSlot = ((key: string, owner: object) => {
+      const routed = owner as { node?: { kind?: string } }
+      if (key !== 'conversation.chat.node' || routed.node?.kind !== 'user') return null
+      const nodeProps = { ...h.props, ...owner, useTurnData: (() => undefined) as never } as unknown
+      return <UserMessageNodeView {...nodeProps as ChatNodeViewProps<'user'>} />
+    }) as ChatViewSlotProps['renderSlot']
+    render(<h.ChatView {...h.props} />)
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    expect(h.rewriteMessage).not.toHaveBeenCalled()
   })
 
   it('keeps a non-Error Host refusal visible and dismisses it on cancel', async () => {
@@ -1000,12 +1098,12 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('notes.md') })
+    await openFileOutside(h, 'notes.md')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件' }).textContent).toContain('permission denied')
     })
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '无法打开文件' })).toBeNull()
     expect(openFile).toHaveBeenCalledTimes(1)
   })
 
@@ -1015,7 +1113,7 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('empty.ts') })
+    await openFileOutside(h, 'empty.ts')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件' }).textContent).toContain('无法打开此文件')
     })
@@ -1027,7 +1125,7 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('.') })
+    await openFileOutside(h, '.')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件夹' }).textContent).toContain('无法打开此文件夹')
     })
@@ -1043,15 +1141,15 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('src/a.ts') })
+    await openFileOutside(h, 'src/a.ts')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件' }).textContent).toContain('first refusal')
     })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '无法打开文件' })).toBeNull()
     await act(async () => { rejectRetry(new Error('late refusal')) })
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '无法打开文件' })).toBeNull()
   })
 
   it('ignores a Host open that succeeds after the dialog is dismissed', async () => {
@@ -1064,14 +1162,14 @@ describe('ChatView', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     h.props.openFile = openFile
     render(<h.ChatView {...h.props} />)
-    await act(async () => { h.toolOwners[0]!.openFile('src/a.ts') })
+    await openFileOutside(h, 'src/a.ts')
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: '无法打开文件' }).textContent).toContain('first refusal')
     })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await act(async () => { resolveRetry() })
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '无法打开文件' })).toBeNull()
   })
 
   it('prepend preserves a semantic row; a trailing user node force-scrolls', () => {

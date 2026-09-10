@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -257,6 +257,104 @@ describe('host.openPath', () => {
     const pending = api.host.openPath(request({ path: '/tmp/a.txt' }), abort.signal)
     abort.abort()
     expect((await pending).result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  })
+
+  it('refuses without spawning when no user-visible desktop can receive the path', async () => {
+    const { api } = await harness(undefined, undefined, { canOpenPath: () => false })
+    const response = await api.host.openPath(request({ path: '/tmp/a.txt' }), new AbortController().signal)
+    expect(response.result).toMatchObject({ ok: false, error: { code: 'native-open-unavailable' } })
+    if (!response.result.ok) {
+      expect(response.result.error.message).toContain('no desktop opener is available')
+      expect(response.result.error.message).toContain('/tmp/a.txt')
+      expect(response.result.error.details).toEqual({ path: '/tmp/a.txt' })
+    }
+  })
+
+  it('maps a missing native command onto a capability message, not the raw spawn error', async () => {
+    const missing = Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' })
+    const { api } = await harness(undefined, undefined, {
+      openPath: async () => { throw missing },
+    })
+    const response = await api.host.openPath(request({ path: '/tmp/a.txt' }), new AbortController().signal)
+    expect(response.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    if (!response.result.ok) {
+      expect(response.result.error.message).toBe('the platform opener command is not available')
+    }
+  })
+})
+
+describe('host.uploadFile', () => {
+  it('writes the decoded payload into the host working directory', async () => {
+    const { api, root } = await harness()
+    const response = await api.host.uploadFile(
+      request({ name: 'notes.md', data: Buffer.from('hello upload').toString('base64') }),
+      new AbortController().signal,
+    )
+    expect(response.result).toEqual({ ok: true, value: { path: join(root, 'notes.md') } })
+    expect(readFileSync(join(root, 'notes.md'), 'utf8')).toBe('hello upload')
+  })
+
+  it('refuses an empty payload and an aborted request without writing', async () => {
+    const { api, root } = await harness()
+    const empty = await api.host.uploadFile(
+      request({ name: 'empty.txt', data: '' }),
+      new AbortController().signal,
+    )
+    expect(empty.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(existsSync(join(root, 'empty.txt'))).toBe(false)
+
+    const abort = new AbortController()
+    abort.abort()
+    const cancelled = await api.host.uploadFile(
+      request({ name: 'nope.txt', data: 'aGk=' }),
+      abort.signal,
+    )
+    expect(cancelled.result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    expect(existsSync(join(root, 'nope.txt'))).toBe(false)
+  })
+})
+
+describe('host.readFile', () => {
+  it('serves one file with its base name and a browser media hint', async () => {
+    const { api, root } = await harness()
+    writeFileSync(join(root, 'notes.md'), 'hello read')
+    const response = await api.host.readFile(
+      request({ path: join(root, 'notes.md') }),
+      new AbortController().signal,
+    )
+    expect(response.result).toEqual({
+      ok: true,
+      value: {
+        name: 'notes.md',
+        dataBase64: Buffer.from('hello read').toString('base64'),
+        mediaType: 'text/markdown',
+      },
+    })
+  })
+
+  it('refuses a directory, a missing path, and an oversized payload', async () => {
+    const { api, root } = await harness()
+    const directory = await api.host.readFile(
+      request({ path: stageDir(root, 'dir') }),
+      new AbortController().signal,
+    )
+    expect(directory.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    if (!directory.result.ok) expect(directory.result.error.message).toContain('not a file')
+
+    const missing = await api.host.readFile(
+      request({ path: join(root, 'absent.txt') }),
+      new AbortController().signal,
+    )
+    expect(missing.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    if (!missing.result.ok) expect(missing.result.error.message).toContain('file read failed')
+
+    writeFileSync(join(root, 'big.bin'), Buffer.alloc(8 * 1024 * 1024 + 1))
+    const big = await api.host.readFile(
+      request({ path: join(root, 'big.bin') }),
+      new AbortController().signal,
+    )
+    expect(big.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    if (!big.result.ok) expect(big.result.error.message).toContain('read limit')
   })
 })
 

@@ -224,3 +224,76 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* Mobile sheet (<=720px): a phone cannot hold the desktop 188px nav rail next
+   to the content column — at 360px wide that leaves a ~124px content column
+   where every line wraps to one word and the row controls overflow the right
+   edge. The panel becomes a full-screen sheet, the section nav a horizontal
+   scrollable strip above the content column, and the content column gets the
+   whole width. Desktop (>=721px) is untouched: the breakpoint is the panel's
+   own two-column geometry (188px rail + readable content minimum), not the
+   shell's sidebar breakpoint. */
+@media (max-width: 720px) {
+  .overlay {
+    align-items: stretch;
+  }
+
+  .panel {
+    flex-direction: column;
+    width: 100%;
+    max-width: none;
+    height: 100vh; /* fallback for browsers without dvh */
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .nav {
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    padding: 12px 12px 0;
+    gap: 12px;
+    overflow: hidden;
+  }
+
+  .navTitle {
+    flex: none;
+    padding: 0 4px;
+  }
+
+  .navList {
+    flex-direction: row;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  /* In the horizontal strip the cells size to their content and keep their
+     label on one line; the desktop ellipsis styles assume a fixed rail. */
+  .navCell {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .navLabel {
+    flex: none;
+  }
+
+  .content {
+    min-height: 0;
+  }
+
+  .header {
+    height: auto;
+    padding: 12px 8px 8px 12px;
+  }
+
+  .actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .options {
+    padding: 0 16px max(16px, env(safe-area-inset-bottom));
+  }
+}

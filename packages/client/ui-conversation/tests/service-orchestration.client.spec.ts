@@ -222,4 +222,32 @@ describe('InputHub queue steering (empty-draft accelerated Enter)', () => {
     expect(b.updateQueue).not.toHaveBeenCalled()
     await b.runtime.dispose()
   })
+
+  it('uploads drafted files and appends their paths before prompting', async () => {
+    const b = await bench()
+    const entries = b.scoped.createDraftFiles([new File(['hello'], 'notes.txt')])
+    const outcome = await b.scoped.sendSession(
+      b.runtime.sessions.binding('s1')!.session,
+      'please read',
+      [],
+      entries.map(entry => entry.id),
+      'queue',
+    )
+    expect(outcome).toEqual({ kind: 'success' })
+    expect(b.prompt).toHaveBeenCalledWith(
+      [{ type: 'text', text: 'please read\n已上传文件: /tmp/test/notes.txt' }],
+      'queue',
+      undefined,
+    )
+    expect(b.scoped.draftFiles(entries.map(entry => entry.id))).toEqual([])
+    await b.runtime.dispose()
+  })
+
+  it('refuses a drafted file over the upload bound', async () => {
+    const b = await bench()
+    expect(() => (
+      b.scoped.createDraftFiles([new File(['x'.repeat(33 * 1024 * 1024)], 'big.bin')])
+    )).toThrow('file exceeds')
+    await b.runtime.dispose()
+  })
 })

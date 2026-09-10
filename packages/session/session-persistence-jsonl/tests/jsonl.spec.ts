@@ -18,6 +18,30 @@ const statRace = vi.hoisted(() => ({
   reads: 0,
 }))
 
+/** One-shot gate applied to readFile of a target path, to hold a raw read mid-flight. */
+const readGate = vi.hoisted(() => ({
+  path: undefined as string | undefined,
+  blocked: false,
+  promise: undefined as Promise<void> | undefined,
+  release: undefined as (() => void) | undefined,
+  /** Arm the gate: the next readFile of `path` blocks until {@link open} resolves. */
+  arm(path: string): void {
+    readGate.path = path
+    readGate.blocked = false
+    let release: (() => void) | undefined
+    readGate.promise = new Promise<void>((resolve) => { release = resolve })
+    readGate.release = release
+  },
+  /** Release the blocked readFile, then clear the gate. */
+  open(): void {
+    readGate.release?.()
+    readGate.path = undefined
+    readGate.promise = undefined
+    readGate.release = undefined
+    readGate.blocked = false
+  },
+}))
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
@@ -29,6 +53,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (statRace.reads !== 2) return identity
       return { ...identity, mtimeNs: identity.mtimeNs + 1n }
     }) as typeof actual.stat,
+    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
+      const path = args[0] as string | URL
+      if (String(path) === readGate.path && readGate.promise !== undefined) {
+        readGate.blocked = true
+        await readGate.promise
+        readGate.release = undefined
+      }
+      return actual.readFile(...args)
+    }) as typeof actual.readFile,
   }
 })
 
@@ -325,6 +358,67 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(raw).toBeDefined()
     // Two stat calls per iteration; the mocked revision change forces a retry.
     expect(statRace.reads).toBe(4)
+  })
+
+  it('readRaw settles while a live session keeps appending', async () => {
+    const id = SessionId('raw-live-append')
+    const session = ctx.sessions.create(id)
+    // Materialize first: an empty live session has no artifact until its
+    // first durable flush, and readRaw of an absent session is undefined.
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'turn 1' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await ctx.sessions.flush(session)
+    const flushLoop = (async () => {
+      // Continuous in-process appends: each flush lands a durable batch, so a
+      // read outside the per-id operation chain would chase a moving file.
+      for (let turn = 2; turn <= 30; turn += 1) {
+        session.append('turn/start', { turn })
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: `turn ${turn}` }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+        session.append('turn/end', { turn, reason: { kind: 'completed' } })
+        await ctx.sessions.flush(session)
+      }
+    })()
+    // Hold the raw read mid-flight and flush one batch while it is blocked:
+    // the per-id chain must defer the append until the read settles, so the
+    // read still returns one committed prefix instead of bouncing revisions.
+    readGate.arm(rawLogPath(root, undefined, id))
+    const rawPromise = ctx.sessionPersistence.readRaw(id)
+    await vi.waitFor(() => {
+      expect(readGate.blocked).toBe(true)
+    })
+    const turn = 2
+    session.append('turn/start', { turn })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `turn ${turn}` }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    const appendPromise = ctx.sessions.flush(session)
+    // The append must not complete while the read is blocked.
+    let appendSettled = false
+    void appendPromise.then(() => { appendSettled = true })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(appendSettled).toBe(false)
+    readGate.open()
+    await rawPromise
+    await appendPromise
+    await flushLoop
+    const raw = await ctx.sessionPersistence.readRaw(id)
+    expect(raw).toBeDefined()
+    // Every delivered line is a complete record: no torn tail, no partial line.
+    const lines = raw!.content.trimEnd().split('\n')
+    for (const line of lines) {
+      expect(() => {
+        JSON.parse(line)
+      }).not.toThrow()
+    }
   })
 
   it('keeps the same location on resume and gives a fork its own location', async () => {

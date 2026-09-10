@@ -192,6 +192,26 @@ describe('watcher pipeline', () => {
     expect(editor.get()).toEqual({ tabWidth: 8 })
   })
 
+  it('folds an unobserved external edit INSIDE the written namespace', async () => {
+    const dir = await tempDir()
+    const path = join(dir, 'settings.yaml')
+    await writeFile(path, 'ui-theme:\n  theme: light\n')
+    const ctx = await boot({ path, debounceMs: 5 })
+    const theme = ctx.settings.register(settingsNamespace('ui-theme'), z.object({
+      theme: z.string().default('dark'),
+      fontSize: z.number().default(14),
+    }))
+    // External edit adds a key to the same namespace the write touches; the
+    // stale in-memory view does not know it, so a render derived from that
+    // view alone would delete it as a removed key.
+    await writeFile(path, 'ui-theme:\n  theme: light\n  fontSize: 20\n')
+    await theme.update({ theme: 'darker' })
+    const text = await readFile(path, 'utf8')
+    expect(text).toContain('fontSize: 20')
+    expect(text).toContain('theme: darker')
+    expect(theme.get()).toEqual({ theme: 'darker', fontSize: 20 })
+  })
+
   it('reconciles at watcher ready so a change during setup is not missed', async () => {
     const dir = await tempDir()
     const path = join(dir, 'settings.yaml')

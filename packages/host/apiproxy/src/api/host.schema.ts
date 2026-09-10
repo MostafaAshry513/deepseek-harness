@@ -73,3 +73,28 @@ export const hostOpenPathRequestSchema = z.object({
 export const hostOpenPathValueSchema = z.object({
   opened: z.literal(true),
 }) satisfies z.ZodType<Wire<ResponseValue<'host.openPath'>>>
+/** host.uploadFile request payload: a single path-segment name and base64 bytes. */
+export const hostUploadFileRequestSchema = z.object({
+  name: z.string(),
+  data: z.string(),
+}).refine(
+  payload => payload.name.trim() !== '' && payload.name !== '.' && payload.name !== '..'
+    && !/[/\\]/.test(payload.name),
+  { message: 'host.uploadFile requires a single non-blank path segment name' },
+) satisfies z.ZodType<Wire<RequestPayload<'host.uploadFile'>>>
+
+/** host.uploadFile response value: the written absolute path. */
+export const hostUploadFileValueSchema = z.object({
+  path: z.string(),
+}) satisfies z.ZodType<Wire<ResponseValue<'host.uploadFile'>>>
+/** host.readFile request payload. */
+export const hostReadFileRequestSchema = z.object({
+  path: z.string().min(1),
+}) satisfies z.ZodType<Wire<RequestPayload<'host.readFile'>>>
+
+/** host.readFile response value: the file's base64 bytes and a browser media hint. */
+export const hostReadFileValueSchema = z.object({
+  name: z.string(),
+  dataBase64: z.string(),
+  mediaType: z.string().optional(),
+}) satisfies z.ZodType<Wire<ResponseValue<'host.readFile'>>>

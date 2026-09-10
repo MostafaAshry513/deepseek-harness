@@ -279,9 +279,16 @@ export function PendingSteeringBubble({ content, renderMessageImages, t }: {
 
 /** User and admitted-steering keyed Chat renderer. */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderMessageImages, t,
+  node, editMessage, renderMessageImages, t,
 }: ChatNodeViewProps<'user' | 'steering'>) {
   const data = node.data
+  const messageText = data.content
+    .filter(part => part.type === 'text')
+    .map(part => part.text)
+    .join('')
+  const messageTurn = node.location.kind === 'turn' || node.location.kind === 'step'
+    ? node.location.turn.turn
+    : 0
   return (
     <UserStyleBubble
       content={data.content}
@@ -295,6 +302,11 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
           clock="start"
           className={css.actions}
           t={t}
+          {...editMessage !== undefined
+            ? { onEdit: () => {
+              editMessage({ seq: node.anchorSeq, turn: messageTurn, text: messageText })
+            } }
+            : {}}
         />
       )}
     />

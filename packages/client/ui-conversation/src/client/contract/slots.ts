@@ -15,7 +15,8 @@ import type { MessageId } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ComposerBlock } from '../input/blocks.ts'
 import type {
-  ComposerKeyboard, DraftAttachmentId, EditSelection, InputActions, InputNotice, InputState,
+  ComposerKeyboard, DraftAttachmentId, DraftFileEntry, DraftFileId, EditSelection,
+  InputActions, InputNotice, InputState,
 } from '../input/contract.ts'
 import type { createChatStore } from '../stores.ts'
 import type { ComposerSubmitGesture, InputSubmitMode } from './composer-submission.ts'
@@ -250,6 +251,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       owner: ComposerAttachmentsOwnerProps
     }
     /**
+     * The composer's upload action: one file into the Host working directory.
+     * The owner passes nothing — the action reads its verbs from its inject.
+     */
+    'conversation.input.upload': { kind: 'single'; scope: 'session-maybe'; owner: InputUploadOwnerProps }
+    /**
      * The named plan-status seat in the composer tool row, immediately right
      * of the access-mode control — one occupant, so taking it means rendering
      * the plan affordance yourself. The owner passes only `locked` (see
@@ -336,6 +342,9 @@ export interface InputZone {
   readonly input: InputState
 }
 
+/** Zero-value owner share of the composer upload action seat. */
+export interface InputUploadOwnerProps {}
+
 /**
  * View-slot owner share: the cross-view inspect handoff (otherwise views need
  * nothing from the render site — sessionId and the snapshot hook arrive as
@@ -421,9 +430,18 @@ export interface ChatNodeOwnerProps {
   openFile: (path: string) => void
   inspectCall: (callId: CallId) => void
   forkAt: (seq: number) => void
+  /** Rewrite one past user message: fork before its turn and resend the edited text. */
+  editMessage?: ((target: MessageEditTarget) => void) | undefined
   /** Render a historical image group through the attachment slot. */
   renderMessageImages: RenderMessageImages
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
+}
+
+/** One past user message opened for editing. */
+export interface MessageEditTarget {
+  readonly seq: number
+  readonly turn: number
+  readonly text: string
 }
 
 /** Full props of one registered keyed Chat business renderer. */
@@ -559,6 +577,12 @@ export interface ComposerBarInjected {
   removeImage: ((id: DraftAttachmentId) => void) | undefined
   /** Resolve ordered input ids to browser-owned draft images. */
   draftImages: ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined
+  /** Register one or more drafted files and append their ids to the session input. */
+  addFiles: ((files: readonly File[]) => string | null) | undefined
+  /** Release one drafted file and remove its id from session input. */
+  removeFile: ((id: DraftFileId) => void) | undefined
+  /** Resolve ordered input ids to browser-owned drafted files. */
+  draftFiles: ((ids: readonly DraftFileId[]) => readonly DraftFileEntry[]) | undefined
   /** Resolve one keyboard submission gesture against the current running state and persisted preference. */
   resolveSubmitMode: (
     running: boolean,
@@ -605,7 +629,8 @@ export interface InputControlOwnerProps {
 export type ComposerBarProps =
   PropsRuntime<'conversation.composer.bar'>
   & PropsRenderSlots<
-    'conversation.input.attachments' | 'conversation.input.plan' | 'conversation.input.model'
+    | 'conversation.input.attachments' | 'conversation.input.upload'
+    | 'conversation.input.plan' | 'conversation.input.model'
   >
   & InjectFace<ComposerBarInjected>
   & PropsLocale<'conversation'>
@@ -757,6 +782,25 @@ export interface ChatViewInjected {
    * hand the path off (the chat view shows that reason and a retry).
    */
   openFile: (path: string) => Promise<void>
+  /**
+   * Read one host-resolved file for the in-app viewer (contents with a
+   * media hint); rejects when the Host cannot read the target.
+   */
+  readFile: (path: string) => Promise<{ name: string; dataBase64: string; mediaType?: string }>
+  /**
+   * Rewrite one past user message: the Host forks the session before that
+   * message's turn, the edited text is sent into the fork as the next user
+   * message, and the view switches to the new session.
+   * @param cutSeq - host fork anchor (the previous turn's end sequence), or
+   * undefined for the session's first message (a fresh session is started).
+   * @param text - edited message text.
+   */
+  rewriteMessage: (cutSeq: number | undefined, text: string) => Promise<void>
+  /**
+   * Open one host-resolved path outside the app: the native OS hand-off
+   * where a desktop exists, a browser tab/download on headless hosts.
+   */
+  openExternally: (path: string) => Promise<void>
   loadOlder: () => void
   /** Resolve a session-authorized historical image for inline display. */
   loadImage: (attachment: ImageAttachmentRef) => Promise<string>

@@ -642,6 +642,22 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     return this.serialize(snapshot.id, () => this.createCore(snapshot))
   }
 
+  /**
+   * Run one operation with no other per-id operation interleaved, like a
+   * write. Backend-level read helpers that re-read a physical file directly
+   * (raw artifact reads bypassing {@link PersistenceBackend.loadStored}) use
+   * this so a live append cannot change a file between their stat and read
+   * calls; the operation runs after every earlier per-id operation and blocks
+   * later ones until it settles.
+   * @param id - the session whose per-id chain runs the operation.
+   * @param operation - the operation to run exclusively.
+   * @param signal - optional cancellation in the wait/entry portion.
+   * @returns the operation's result.
+   */
+  exclusive<T>(id: SessionId, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.serialize(id, operation, signal)
+  }
+
   private async createCore(meta: SessionHeader): Promise<void> {
     // Do NOT clobber an existing session: the SessionId IS the identity.
     if (this.states.has(meta.id) || this.preparations.has(meta.id)) {

@@ -255,7 +255,11 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     signal?.throwIfAborted()
     const path = await this.findLog(id, signal)
     if (path === undefined) return undefined
-    const { buffer } = await this.readStableFile(path, signal)
+    // The stat/read/stat stability loop below only converges while a live
+    // append is not mid-flight; appends run on the per-id operation chain, so
+    // run the raw read on that same chain or a live session being exported
+    // would keep changing the file and the loop would never settle.
+    const { buffer } = await this.coordinator.exclusive(id, () => this.readStableFile(path, signal), signal)
     let content: string
     if (this.compression === 'zstd') {
       const { frames } = scanZstdFrames(buffer)

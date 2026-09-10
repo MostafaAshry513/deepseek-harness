@@ -64,7 +64,7 @@ function liveSession(initial: ConversationSnapshot) {
 }
 
 /** InputZone owner stub (the dock reads useSession only; the zone fields satisfy the owner share). */
-const INPUT_STATE: InputState = { draft: '', imageIds: [], draftRev: 0, phase: 'plain', occurrences: [], queue: [] }
+const INPUT_STATE: InputState = { draft: '', imageIds: [], fileIds: [], draftRev: 0, phase: 'plain', occurrences: [], queue: [] }
 
 // Standard locale seat stub mirroring the real ns → common → key chain.
 const t: QueueDockProps['t'] = makeTranslate(zh, commonZh)
@@ -81,6 +81,7 @@ function kitFor(snapshot: ConversationSnapshot, injected: Partial<QueueDockInjec
     session: snapshot,
     input: INPUT_STATE,
     updateQueue: vi.fn(() => Promise.resolve()),
+    rewind: vi.fn(() => Promise.resolve(true)),
     notify: vi.fn(),
     ...injected,
   }
@@ -208,8 +209,9 @@ describe('QueueDock', () => {
     fireEvent.click(getByRole('button', { name: '2 条排队消息' }))
     expect([...container.querySelectorAll('li')].map(item => item.textContent))
       .toEqual(['第一条排队消息', 'image [image]'])
-    expect(container.querySelectorAll('button')).toHaveLength(7)
+    expect(container.querySelectorAll('button')).toHaveLength(9)
     expect(container.querySelectorAll('[aria-label="编辑排队消息"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[aria-label="从此处重写"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="删除排队消息"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="插话发送"]')).toHaveLength(2)
     expect((container.querySelectorAll('[aria-label="编辑排队消息"]')[0] as HTMLButtonElement).disabled).toBe(false)
@@ -392,5 +394,23 @@ describe('QueueDock', () => {
       expect.objectContaining({ name: 'conversation.input.dock', id: 'queue', order: 20 }),
       QueueDock,
     )
+  })
+
+
+  it('rewrites from one queued message: drops it and everything after, then re-queues the edited text', async () => {
+    const snap = snapshotWith([row('q-1', 'one'), row('q-2', 'two'), row('q-3', 'three')])
+    const source = liveSession(snap)
+    const injected: Partial<QueueDockInjected> = { rewind: vi.fn(async () => true) }
+    const { getByRole, getAllByRole } = render(
+      <QueueDock {...kitFor(snap, injected)} useSession={source.useSession} />,
+    )
+    fireEvent.click(getByRole('button', { name: '3 条排队消息' }))
+    fireEvent.click(getAllByRole('button', { name: '从此处重写' })[1]!)
+    const editor = getByRole('textbox', { name: '编辑排队消息' })
+    fireEvent.change(editor, { target: { value: 'rewritten text' } })
+    fireEvent.click(getByRole('button', { name: '保存排队消息' }))
+    await waitFor(() => {
+      expect(injected.rewind).toHaveBeenCalledWith(['q-2', 'q-3'], 'rewritten text')
+    })
   })
 })

@@ -9,7 +9,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconChevronUpOutline14, IconCloseOutline16,
-  IconEditOutline16, IconQueueOutline14, IconSendOutline14, IconTrashOutline16, Tooltip,
+  IconEditOutline16, IconRefreshOutline16, IconQueueOutline14, IconSendOutline14, IconTrashOutline16, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { QueueAction, QueueItemId } from '../contract/queue.ts'
 import { NS } from '../locales.ts'
@@ -18,6 +18,8 @@ import css from './QueueDock.module.css'
 /** Queue operations injected by the session-scoped registration. */
 export interface QueueDockInjected {
   updateQueue: (itemId: QueueItemId, action: QueueAction) => Promise<void>
+  /** Rewind the queue: drop this item and everything after it, then queue the rewritten text. */
+  rewind: (dropIds: readonly QueueItemId[], text: string) => Promise<boolean>
   notify: (level: 'info' | 'error', text: string) => void
 }
 
@@ -28,7 +30,7 @@ export type QueueDockProps = PropsRuntime<'conversation.input.dock'> & QueueDock
  * Queue strip: one item renders directly; multiple items default to a
  * collapsible count header; an empty queue renders nothing.
  */
-export function QueueDock({ useSession, updateQueue, notify, t }: QueueDockProps) {
+export function QueueDock({ useSession, updateQueue, rewind, notify, t }: QueueDockProps) {
   const inbox = useSession(s => s.queue)
   const queue = useMemo(() => inbox.filter(row => row.placement === 'queued'), [inbox])
   const running = useSession(s => s.running)
@@ -36,6 +38,8 @@ export function QueueDock({ useSession, updateQueue, notify, t }: QueueDockProps
   const [editing, setEditing] = useState<{ id: QueueItemId; text: string } | null>(null)
   const [busy, setBusy] = useState<QueueItemId | null>(null)
   const [collapsed, setCollapsed] = useState(true)
+  /** Whether the open editor rewinds (drops later rows + this one) instead of editing in place. */
+  const [rewinding, setRewinding] = useState(false)
   const listId = useId()
 
   useEffect(() => {
@@ -68,6 +72,17 @@ export function QueueDock({ useSession, updateQueue, notify, t }: QueueDockProps
 
   const saveEdit = async (): Promise<void> => {
     if (editing === null || editing.text.trim() === '') return
+    if (rewinding) {
+      const drop = queue.slice(queue.findIndex(row => row.id === editing.id)).map(row => row.id)
+      const ok = await rewind(drop, editing.text)
+      if (ok) {
+        setEditing(null)
+        setRewinding(false)
+      } else {
+        notify('error', t('queue.rewindFailed'))
+      }
+      return
+    }
     if (await applyAction(
       editing.id,
       { kind: 'edit', content: [{ type: 'text', text: editing.text }] },
@@ -141,7 +156,7 @@ export function QueueDock({ useSession, updateQueue, notify, t }: QueueDockProps
                           className={css.action}
                           aria-label={t('queue.cancelEdit')}
                           disabled={busy !== null}
-                          onClick={() => { setEditing(null) }}
+                          onClick={() => { setEditing(null); setRewinding(false) }}
                         >
                           <IconCloseOutline16 size={14} />
                         </button>
@@ -150,6 +165,23 @@ export function QueueDock({ useSession, updateQueue, notify, t }: QueueDockProps
                   )
                   : (
                     <>
+                      <Tooltip label={t('queue.rewind')} side="bottom" delayMs={500} disabled={row.text === null}>
+                        <button
+                          type="button"
+                          className={css.action}
+                          aria-label={t('queue.rewind')}
+                          title={row.text === null ? t('queue.rewind.unsupported') : undefined}
+                          disabled={busy !== null || row.text === null}
+                          onClick={() => {
+                            if (row.text !== null) {
+                              setEditing({ id: row.id, text: row.text })
+                              setRewinding(true)
+                            }
+                          }}
+                        >
+                          <IconRefreshOutline16 size={14} />
+                        </button>
+                      </Tooltip>
                       <Tooltip label={t('queue.edit')} side="bottom" delayMs={500} disabled={row.text === null}>
                         <button
                           type="button"
@@ -236,6 +268,15 @@ export const queueDockEntry = {
         if (conversation === undefined) throw new Error('queue dock: conversation service unavailable')
         return {
           updateQueue: (itemId, action) => conversation.updateQueue(itemId, action),
+          rewind: async (dropIds, text) => {
+            try {
+              for (const id of dropIds) await conversation.updateQueue(id, { kind: 'remove' })
+              await conversation.send(text)
+              return true
+            } catch {
+              return false
+            }
+          },
           notify: (level, text) => { conversation.input.for(actx).notify(level, text) },
         }
       },

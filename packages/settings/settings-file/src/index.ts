@@ -181,12 +181,16 @@ export class FileSettingsProvider extends SettingsProvider {
     return doc
   }
 
-  protected persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+  protected persist(
+    ns: SettingsNamespace,
+    section: Record<string, unknown>,
+    derive: (base: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     // One document backs every namespace, so writes from different namespace
     // queues serialize with each other and with watcher reloads on the one
     // operation chain: each render must see the text the previous operation
     // committed, or a sibling section silently vanishes from disk.
-    return this.enqueue(() => this.persistSection(ns, section))
+    return this.enqueue(() => this.persistSection(ns, section, derive))
   }
 
   /** Queue one exclusive document operation behind every earlier one. */
@@ -207,12 +211,16 @@ export class FileSettingsProvider extends SettingsProvider {
     })
   }
 
-  private async persistSection(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+  private async persistSection(
+    ns: SettingsNamespace,
+    _section: Record<string, unknown>,
+    derive: (base: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     // The writer lock's exclusive create needs the parent to exist before
     // writeFileAtomic gets its own chance to create it.
     // 0700: the harness home holds user-private documents.
     await mkdir(dirname(this.spec.filename), { recursive: true, mode: 0o700 })
-    await withFileLock(this.spec.filename, async () => {
+    return withFileLock(this.spec.filename, async () => {
       // Read-modify-write: fold in any on-disk state this process has not
       // observed yet — an external edit still inside the watcher debounce
       // window, a change the watcher missed, or another process's write — so
@@ -220,12 +228,20 @@ export class FileSettingsProvider extends SettingsProvider {
       // on-disk document fails the write loud instead of silently overwriting
       // a user's manual edit.
       await this.reconcileFromDisk()
+      // The caller's section was derived from its in-memory view, which the
+      // reconcile may have just superseded: re-derive from the reconciled
+      // section so keys an external edit added to THIS namespace survive the
+      // write instead of being deleted as absent from the stale view. When no
+      // external change happened the reconciled section equals the caller's
+      // base, so deriving again reproduces the caller's section exactly.
+      const stored = derive(isMapLike(this.section(ns)) ? this.section(ns) as Record<string, unknown> : {})
       const output = this.spec.format === 'yaml'
-        ? this.renderYaml(ns, section)
-        : this.renderJson(ns, section)
+        ? this.renderYaml(ns, stored)
+        : this.renderJson(ns, stored)
       // 0600: a document that may hold personal values is never world-readable.
       await writeFileAtomic(this.spec.filename, output, { mode: 0o600, dirMode: 0o700 })
       this.text = output
+      return stored
     })
   }
 

@@ -417,10 +417,26 @@ export abstract class SettingsProvider extends Service {
 
   /**
    * Durably store one namespace's merged user section.
+   *
+   * `derive` re-applies the caller's write intent (merge/replace/mutate
+   * semantics) to an arbitrary base section. A provider that re-reads its
+   * storage inside `persist` (a file provider reconciling an unobserved
+   * external edit) must derive the stored section from the freshest base it
+   * observed, not from the `section` argument computed against stale memory —
+   * otherwise keys an external edit added to this namespace are deleted by
+   * the caller's stale view. In-memory providers can ignore it and store
+   * `section`; the base only commits what must hold.
    * @param ns - the namespace being written.
    * @param section - the complete merged user section to store.
+   * @param derive - re-derive the stored section from one base section.
+   * @returns the section actually stored (the basis of the post-write
+   *   in-memory document, revision bump, and commit).
    */
-  protected abstract persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void>
+  protected abstract persist(
+    ns: SettingsNamespace,
+    section: Record<string, unknown>,
+    derive: (base: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<Record<string, unknown>>
 
   /**
    * Register a namespace schema and receive its owner scope. The registration
@@ -630,17 +646,40 @@ export abstract class SettingsProvider extends Service {
         : mode === 'replace'
           ? snapshot
           : (snapshot['ops'] as SettingsPathOp[]).reduce(applyPathOp, current)
-      const next = deepFreeze(this.resolve(registration.schema, registration.base, section, registration.validate))
-      await this.persist(ns, section)
+      // Re-applying this same intent to a fresher base is exactly what a
+      // reconciling provider must do after it folds an unobserved external
+      // edit in; keep the derivation here, next to the merge rules.
+      const derive = (base: Record<string, unknown>): Record<string, unknown> => mode === 'merge'
+        ? mergeLayers(base, snapshot) as Record<string, unknown>
+        : mode === 'replace'
+          ? snapshot
+          : (snapshot['ops'] as SettingsPathOp[]).reduce(applyPathOp, base)
+      // Validate the caller's merged candidate before persisting: an invalid
+      // write must reject before anything reaches storage, even though the
+      // commit below re-resolves from what the provider actually stored.
+      this.resolve(registration.schema, registration.base, section, registration.validate)
+      const stored = await this.persist(ns, section, derive)
       // The write reached storage either way; the cache must say so. Commit
       // only when this registration is still the namespace owner — a fiber
       // disposed (or replaced) mid-persist must not receive the notification.
-      this.document[ns] = section
+      this.document[ns] = stored
       // TODO(settings-replacement-resync): Re-resolve any replacement registration
       // from this persisted section so an old in-flight write cannot leave it stale.
       if (this.registrations.get(ns) === registration && !this.isStopped()) {
-        this.bumpRevision(registration, current, section)
-        this.commit(registration, next, 'update')
+        this.bumpRevision(registration, current, stored)
+        // The provider may have folded an unobserved external edit into the
+        // stored section (see the persist contract), so resolve the commit
+        // from what actually reached storage. An invalid folded value keeps
+        // last good and warns, exactly as `publish` does on reload.
+        let committed: unknown
+        try {
+          committed = deepFreeze(this.resolve(registration.schema, registration.base, stored, registration.validate))
+        } catch (error) {
+          this.ctx.logger.warn('settings: keeping last good "%s" after write stored an invalid section', registration.ns)
+          this.ctx.logger.warn(error)
+          committed = registration.resolved
+        }
+        this.commit(registration, committed, 'update')
       }
     })
     this.writeQueues.set(ns, run)
@@ -684,7 +723,7 @@ export abstract class SettingsProvider extends Service {
   }
 
   /** Read one namespace's raw user section, rejecting non-object sections. */
-  private section(ns: SettingsNamespace): Record<string, unknown> | undefined {
+  protected section(ns: SettingsNamespace): Record<string, unknown> | undefined {
     const section = this.document[ns]
     if (section === undefined) return undefined
     if (!isPlainObject(section)) {

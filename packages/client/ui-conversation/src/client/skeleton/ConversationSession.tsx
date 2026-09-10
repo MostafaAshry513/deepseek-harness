@@ -85,6 +85,17 @@ export function ConversationSessionHeader({
         <>
           <div className={css.titleRow}>
             <div className={css.titleCluster}>
+              {ancestry.length > 1 && (
+                <button
+                  type="button"
+                  className={css.backToMain}
+                  aria-label={t('session.returnToMain')}
+                  onClick={() => { open(ancestry[0]!.id) }}
+                >
+                  <span aria-hidden="true">←</span>
+                  <span className={css.backToMainText}>{t('session.returnToMain')}</span>
+                </button>
+              )}
               <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
                 {ancestry.map((summary, index) => {
                   const last = index === ancestry.length - 1

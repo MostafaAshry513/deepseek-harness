@@ -159,6 +159,12 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       async openPath(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { opened: true as const } } }
       },
+      async readFile(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { name: request.payload.path.split('/').pop() ?? 'file', dataBase64: 'aGk=' } } }
+      },
+      async uploadFile(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { path: `/w/${request.payload.name}` } } }
+      },
     },
     workspace: {
       async list(request) {
@@ -422,6 +428,21 @@ describe('unary round trip (handler ⇄ client, no network)', () => {
     const response = await client(api).host.openPath({ path: '/tmp/a.txt' })
     expect(opened).toBe('/tmp/a.txt')
     expect(response.result).toEqual({ ok: true, value: { opened: true } })
+  })
+
+  it('round-trips host.uploadFile through the wire form and rejects a path-like name', async () => {
+    const api = fakeApi()
+    let received: { name: string; data: string } | undefined
+    api.host.uploadFile = async (request) => {
+      received = request.payload
+      return { rpcId: request.rpcId, result: { ok: true, value: { path: `/w/${request.payload.name}` } } }
+    }
+    const response = await client(api).host.uploadFile({ name: 'notes.md', data: 'aGk=' })
+    expect(received).toEqual({ name: 'notes.md', data: 'aGk=' })
+    expect(response.result).toEqual({ ok: true, value: { path: '/w/notes.md' } })
+    const traversal = await client(api).host.uploadFile({ name: '../evil', data: 'aGk=' })
+    expect(traversal.result).toMatchObject({ ok: false, error: { code: 'bad-request' } })
+    expect(received).toEqual({ name: 'notes.md', data: 'aGk=' })
   })
 
   it('round-trips skill.list through the wire form', async () => {

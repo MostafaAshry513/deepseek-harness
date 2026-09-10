@@ -16,6 +16,7 @@ import { hostFrameSchema, muxFrameSchema } from '../api/events.schema.ts'
 import {
   hostCreateDirectoryValueSchema, hostDescribeValueSchema,
   hostListDirectoryValueSchema, hostOpenPathValueSchema, hostPickDirectoryValueSchema,
+  hostReadFileValueSchema, hostUploadFileValueSchema,
 } from '../api/host.schema.ts'
 import {
   sessionCancelValueSchema,
@@ -111,6 +112,8 @@ export interface IApiClient {
     listDirectory(payload: RequestPayload<'host.listDirectory'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'host.listDirectory'>>>
     createDirectory(payload: RequestPayload<'host.createDirectory'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'host.createDirectory'>>>
     openPath(payload: RequestPayload<'host.openPath'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'host.openPath'>>>
+    uploadFile(payload: RequestPayload<'host.uploadFile'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'host.uploadFile'>>>
+    readFile(payload: RequestPayload<'host.readFile'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'host.readFile'>>>
   }
   workspace: {
     list(payload: RequestPayload<'workspace.list'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'workspace.list'>>>
@@ -191,6 +194,8 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'host.listDirectory': hostListDirectoryValueSchema,
   'host.createDirectory': hostCreateDirectoryValueSchema,
   'host.openPath': hostOpenPathValueSchema,
+  'host.uploadFile': hostUploadFileValueSchema,
+  'host.readFile': hostReadFileValueSchema,
   'workspace.list': workspaceListValueSchema,
   'workspace.create': workspaceCreateValueSchema,
   'workspace.rename': workspaceRenameValueSchema,
@@ -297,7 +302,16 @@ export abstract class AbstractApiClient implements IApiClient {
 
   protected mintRpcId(): RpcId {
     // crypto.randomUUID is a Web API (browser + Node ≥19): keeps this base platform-neutral.
-    return RpcId(crypto.randomUUID())
+    if (typeof crypto.randomUUID === 'function') {
+      return RpcId(crypto.randomUUID())
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    view.setUint8(6, (view.getUint8(6) & 0x0f) | 0x40)
+    view.setUint8(8, (view.getUint8(8) & 0x3f) | 0x80)
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+    const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    return RpcId(uuid)
   }
 
   /**
@@ -441,6 +455,8 @@ export abstract class AbstractApiClient implements IApiClient {
     listDirectory: (payload, signal) => this.callUnary('host.listDirectory', payload, signal),
     createDirectory: (payload, signal) => this.callUnary('host.createDirectory', payload, signal),
     openPath: (payload, signal) => this.callUnary('host.openPath', payload, signal),
+    uploadFile: (payload, signal) => this.callUnary('host.uploadFile', payload, signal),
+    readFile: (payload, signal) => this.callUnary('host.readFile', payload, signal),
   }
 
   readonly workspace: IApiClient['workspace'] = {

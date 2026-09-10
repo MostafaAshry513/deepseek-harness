@@ -14,11 +14,13 @@
 // lifecycle updates replace only their own row without remounting it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { resolveWorkspacePath } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ConversationTimelineSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
 import { Button, IconChevronDownOutline14, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ChatViewSlotProps, RenderMessageImages } from '../contract/slots.ts'
+import type { ChatViewSlotProps, MessageEditTarget, RenderMessageImages } from '../contract/slots.ts'
 import { PendingSteeringBubble } from './MessageItem.tsx'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
+import { FileViewer } from './FileViewer.tsx'
 import { formatRunDuration } from './message-chrome.ts'
 import css from './ChatView.module.css'
 
@@ -156,7 +158,8 @@ function TurnStatus({ startTime, t }: {
  * ordered business Node crosses the keyed renderer seat.
  */
 export function ChatView({
-  useSession, useSessions, useStore, renderSlot, sessionId, openFile, loadOlder, loadImage, inspectCall, chatScroll, forkAt,
+  useSession, useSessions, useStore, actions, renderSlot, sessionId, openFile, readFile, rewriteMessage,
+  loadOlder, loadImage, inspectCall, chatScroll, forkAt,
   fileMentions, t,
 }: ChatViewSlotProps) {
   const order = useSession(s => s.chat.order)
@@ -171,6 +174,7 @@ export function ChatView({
   const hasMore = useSession(s => s.hasMore)
   const loadingOlder = useSession(s => s.loadingOlder)
   const selectedCallId = useStore(s => s.selection?.callId)
+  const filePreview = useStore(s => s.filePreview ?? null)
   const [fileOpenError, setFileOpenError] = useState<{ path: string; message: string } | null>(null)
   const [fileOpenBusy, setFileOpenBusy] = useState(false)
   // Close/retry must ignore a settlement that started before the latest
@@ -199,6 +203,60 @@ export function ChatView({
       },
     )
   }, [openFile, t])
+  // The in-app file viewer: opening a file link shows a highlighted source
+  // surface instead of only handing the path to the Host. The Host open flow
+  // stays reachable as the viewer's "open outside" escape hatch.
+  const openFilePreview = useCallback((path: string) => {
+    // Same workspace resolution the inject openFile verb used: tool-row
+    // links are workspace-relative, and the viewer reads host-side.
+    actions.setFilePreview({ path: resolveWorkspacePath(cwd, path) })
+  }, [actions, cwd])
+
+  // ---- Rewrite-a-past-message (edit + resend flow) ----
+  const [editTarget, setEditTarget] = useState<MessageEditTarget | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [editBusy, setEditBusy] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const chatNodes = useSession(session => session.chat.nodes)
+  const turnEnds = useSession(session => session.chat.legacy.turnEnds)
+  const editMessage = useCallback((target: MessageEditTarget) => {
+    setEditDraft(target.text)
+    setEditError(null)
+    setEditTarget(target)
+  }, [])
+  const closeEdit = useCallback(() => { setEditTarget(null) }, [])
+  // The Host forks by turn boundary: cut precisely at the previous turn's
+  // end, so the edited message and everything after it are left behind. The
+  // real boundary comes from the loaded nodes' turn locations (the legacy
+  // turnEnds map is a compatibility fallback that is not always populated).
+  const cutForEdit = useCallback((turn: number): number | undefined => {
+    let best: number | undefined
+    for (const node of chatNodes.values()) {
+      const location = node.location
+      if (location.kind !== 'turn' && location.kind !== 'step') continue
+      if (location.turn.turn >= turn) continue
+      const end = location.turn.end
+      if (end !== undefined && (best === undefined || end.seq > best)) best = end.seq
+    }
+    for (const [candidateTurn, end] of turnEnds) {
+      if (candidateTurn < turn && (best === undefined || end > best)) best = end
+    }
+    return best
+  }, [chatNodes, turnEnds])
+  const submitEdit = useCallback(async () => {
+    if (editTarget === null || editBusy) return
+    setEditError(null)
+    const cut = cutForEdit(editTarget.turn)
+    setEditBusy(true)
+    try {
+      await rewriteMessage(cut, editDraft)
+      setEditTarget(null)
+    } catch (error: unknown) {
+      setEditError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setEditBusy(false)
+    }
+  }, [editBusy, editDraft, editTarget, cutForEdit, rewriteMessage, t])
 
   const closeFileOpenError = useCallback(() => {
     fileOpenRequest.current += 1
@@ -436,9 +494,10 @@ export function ChatView({
               useSession={useSession}
               selectedCallId={selectedCallId}
               cwd={cwd}
-              openFile={requestOpenFile}
+              openFile={openFilePreview}
               inspectCall={inspectCall}
               forkAt={forkAt}
+              editMessage={editMessage}
               renderMessageImages={renderMessageImages}
               fileMentions={fileMentions}
               renderSlot={renderSlot}
@@ -487,6 +546,45 @@ export function ChatView({
           t={t}
         />
       )}
+      {filePreview !== null && (
+        <FileViewer
+          path={filePreview.path}
+          readFile={readFile}
+          openExternally={requestOpenFile}
+          onClose={() => { actions.setFilePreview(null) }}
+          t={t}
+        />
+      )}
+      <Modal
+        open={editTarget !== null}
+        onClose={closeEdit}
+        closeLabel={t('close')}
+        title={t('edit.title')}
+        footer={(
+          <>
+            <Button variant="outline" onClick={closeEdit}>{t('cancel')}</Button>
+            <Button variant="primary" disabled={editBusy} onClick={() => { void submitEdit() }}>
+              {t('edit.send')}
+            </Button>
+          </>
+        )}
+      >
+        {editError !== null && (
+          <div className={css.editError} role="alert">{editError}</div>
+        )}
+        <textarea
+          className={css.editArea}
+          autoFocus
+          value={editDraft}
+          onChange={(event) => { setEditDraft(event.currentTarget.value) }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault()
+              void submitEdit()
+            }
+          }}
+        />
+      </Modal>
     </div>
   )
 }
