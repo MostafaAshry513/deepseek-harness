@@ -191,6 +191,47 @@ describe('watcher pipeline', () => {
     expect(editor.get()).toEqual({ tabWidth: 8 })
   })
 
+  it('keeps an unobserved external key inside the namespace the write touches', async () => {
+    const dir = await tempDir()
+    const path = join(dir, 'settings.yaml')
+    await writeFile(path, 'ui-theme:\n  theme: light\n')
+    const ctx = await boot({ path, debounceMs: 5 })
+    const theme = ctx.settings.register('ui-theme', z.object({
+      theme: z.string().default('dark'),
+      fontSize: z.number().default(14),
+    }))
+    // The external edit adds a key INSIDE the namespace this write touches
+    // after the write queued. The YAML leaf diff reads a key that is on disk
+    // and absent from the section it renders as a removal, so the write must
+    // re-derive that section from the document it reconciled.
+    await writeFile(path, 'ui-theme:\n  theme: light\n  fontSize: 18\n')
+    await theme.update({ theme: 'darker' })
+    const text = await readFile(path, 'utf8')
+    expect(text).toContain('fontSize: 18')
+    expect(text).toContain('theme: darker')
+    expect(theme.get()).toEqual({ theme: 'darker', fontSize: 18 })
+  })
+
+  it('keeps the last good value when the reconciled section cannot satisfy its schema', async () => {
+    const dir = await tempDir()
+    const path = join(dir, 'settings.yaml')
+    await writeFile(path, 'ui-theme:\n  theme: light\n')
+    const ctx = await boot({ path, debounceMs: 5 })
+    const theme = ctx.settings.register('ui-theme', z.object({
+      theme: z.string().default('dark'),
+      fontSize: z.number().default(14),
+    }))
+    // The write's own section resolves, but the section it stores does not:
+    // the reconciling write landed the unobserved value on disk, so the
+    // namespace keeps its last good value instead of failing a durable write.
+    await writeFile(path, 'ui-theme:\n  theme: light\n  fontSize: huge\n')
+    await theme.update({ theme: 'darker' })
+    const text = await readFile(path, 'utf8')
+    expect(text).toContain('fontSize: huge')
+    expect(text).toContain('theme: darker')
+    expect(theme.get()).toEqual({ theme: 'light', fontSize: 14 })
+  })
+
   it('reconciles at watcher ready so a change during setup is not missed', async () => {
     const dir = await tempDir()
     const path = join(dir, 'settings.yaml')

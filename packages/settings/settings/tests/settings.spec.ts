@@ -22,9 +22,9 @@ class BareProvider extends SettingsProvider {
     return Promise.resolve(structuredClone(this.doc))
   }
 
-  protected persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+  protected persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<Record<string, unknown>> {
     this.doc[ns] = structuredClone(section)
-    return Promise.resolve()
+    return Promise.resolve(section)
   }
 }
 

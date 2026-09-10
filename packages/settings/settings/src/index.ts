@@ -400,10 +400,23 @@ export abstract class SettingsProvider extends Service {
 
   /**
    * Durably store one namespace's merged user section.
+   *
+   * A provider that reconciles storage before rendering — a file provider
+   * folding an unobserved external edit in under its writer lock — MUST store
+   * `derive(reconciledSection)` rather than `section`. `section` is derived from
+   * the state at the front of the write queue, so a key an external edit added
+   * inside this namespace after that point is absent from it; storing it would
+   * read that key as a removal.
    * @param ns - the namespace being written.
-   * @param section - the complete merged user section to store.
+   * @param section - the complete merged user section derived from the queue-front state.
+   * @param derive - re-applies this write's intent (merge, replace, or path ops) to a base section.
+   * @returns the section actually stored.
    */
-  protected abstract persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void>
+  protected abstract persist(
+    ns: SettingsNamespace,
+    section: Record<string, unknown>,
+    derive: (base: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<Record<string, unknown>>
 
   /**
    * Register a namespace schema and receive its owner scope. The registration
@@ -668,26 +681,55 @@ export abstract class SettingsProvider extends Service {
       if (expectedRevision !== undefined && expectedRevision !== registration.revision) {
         throw new SettingsConflictError(ns, expectedRevision, registration.revision)
       }
-      const section = mode === 'merge'
-        ? mergeLayers(current, snapshot) as Record<string, unknown>
+      // One derivation site for all three modes: a provider that reconciled
+      // storage before rendering re-applies this same intent to the base it
+      // reconciled, so an unobserved external edit inside this namespace
+      // survives the write.
+      const derive = (base: Record<string, unknown>): Record<string, unknown> => mode === 'merge'
+        ? mergeLayers(base, snapshot) as Record<string, unknown>
         : mode === 'replace'
           ? snapshot
-          : (snapshot['ops'] as SettingsPathOp[]).reduce(applyPathOp, current)
+          : (snapshot['ops'] as SettingsPathOp[]).reduce(applyPathOp, base)
+      const section = derive(current)
       const next = deepFreeze(this.resolve(registration.schema, registration.base, section, registration.validate))
-      await this.persist(ns, section)
+      const stored = await this.persist(ns, section, derive)
       // The write reached storage either way; the cache must say so. Commit
       // only when this registration is still the namespace owner — a fiber
       // disposed (or replaced) mid-persist must not receive the notification.
-      this.document[ns] = section
+      this.document[ns] = stored
       // TODO(settings-replacement-resync): Re-resolve any replacement registration
       // from this persisted section so an old in-flight write cannot leave it stale.
       if (this.registrations.get(ns) === registration && !this.isStopped()) {
-        this.bumpRevision(registration, current, section)
-        this.commit(registration, next, 'update')
+        this.bumpRevision(registration, current, stored)
+        this.commit(
+          registration,
+          deepEqualJson(stored, section) ? next : this.resolveStored(registration, stored),
+          'update',
+        )
       }
     })
     this.writeQueues.set(ns, run)
     return run
+  }
+
+  /**
+   * Resolve the section a provider reported storing, keeping the namespace's
+   * last good value and warning when that section cannot satisfy its schema —
+   * the policy {@link publish} applies to a section an external edit made
+   * invalid. The bytes are already durable, so an unrepresentable reconciled
+   * section must not fail a write that landed.
+   * @param registration - the writing registration, still the namespace owner.
+   * @param stored - the raw section the provider stored.
+   * @returns the resolved value to commit.
+   */
+  private resolveStored(registration: SettingsRegistration, stored: Record<string, unknown>): unknown {
+    try {
+      return deepFreeze(this.resolve(registration.schema, registration.base, stored, registration.validate))
+    } catch (error) {
+      this.ctx.logger.warn('settings: keeping last good "%s" after an unrepresentable reconciled section', registration.ns)
+      this.ctx.logger.warn(error)
+      return registration.resolved
+    }
   }
 
   /**
@@ -726,8 +768,14 @@ export abstract class SettingsProvider extends Service {
     }
   }
 
-  /** Read one namespace's raw user section, rejecting non-object sections. */
-  private section(ns: SettingsNamespace): Record<string, unknown> | undefined {
+  /**
+   * Read one namespace's raw user section, rejecting non-object sections. A
+   * provider reads it after reconciling storage to derive what a write stores.
+   * @param ns - the namespace whose raw section is read.
+   * @returns the raw section, or undefined when the document has none.
+   * @throws {TypeError} when the stored section is not an object of keys.
+   */
+  protected section(ns: SettingsNamespace): Record<string, unknown> | undefined {
     const section = this.document[ns]
     if (section === undefined) return undefined
     if (!isPlainObject(section)) {
