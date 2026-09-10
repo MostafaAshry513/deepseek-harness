@@ -1,5 +1,10 @@
 # DeepSeek Harness
 
+> **This fork's default branch is not upstream code.** `dsh-local-full` is a fork
+> of the `0.1.1-rc.2` release carrying local features, three bug fixes, and
+> deliberate trust-fence relaxations. Read [LOCAL-FORK.md](LOCAL-FORK.md) before
+> building or exposing it on a network; upstream has moved on to the 0.1.5 line.
+
 English | [中文](README.zh.md)
 
 DeepSeek Harness (`dsh`) is an open-source agent harness developed by [DeepSeek AI](https://deepseek.com).
