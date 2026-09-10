@@ -9,8 +9,8 @@ import {
 class MemorySettings extends SettingsProvider {
   readonly writable = true
   protected load(): Promise<Record<string, unknown>> { return Promise.resolve({}) }
-  protected persist(_ns: SettingsNamespace, _section: Record<string, unknown>): Promise<void> {
-    return Promise.resolve()
+  protected persist(_ns: SettingsNamespace, section: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return Promise.resolve(section)
   }
 }
 

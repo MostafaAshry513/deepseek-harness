@@ -38,12 +38,13 @@ export class MemorySettings extends SettingsProvider {
     return Promise.resolve(structuredClone(this.doc))
   }
 
-  protected async persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+  protected async persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.persistDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, this.persistDelayMs))
     }
     this.persisted.push({ ns, section: structuredClone(section) })
     this.doc[ns] = structuredClone(section)
+    return section
   }
 
   /** Simulate an external storage change reaching the provider. */
