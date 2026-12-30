@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Marrow session search",
+    "description": "Index DSH sessions for fast local search with the Marrow CLI and its agent skill."
+  }
+}
