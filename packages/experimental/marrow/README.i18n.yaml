@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/marrow/README.md
+/:
+  en: b092ece1b0abb7ee
+  zh: c8736e241f152865
+/deepseek-ai-dsh-marrow:
+  en: 253e54af79597df4
+  zh: 181b06160f69be95
+/deepseek-ai-dsh-marrow/summary:
+  en: 31f17edcdc803d6d
+  zh: c452efe655155105
+/deepseek-ai-dsh-marrow/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: a4912ac866aff229
+/deepseek-ai-dsh-marrow/use-this-package:
+  en: 878e5c273c67524d
+  zh: d32798132224d14a
+/deepseek-ai-dsh-marrow/use-this-package/configure:
+  en: fe5221b49e30ada6
+  zh: bd5771388c8ac223
+/deepseek-ai-dsh-marrow/understand-the-implementation:
+  en: 58fbda798f8a1f6b
+  zh: 877f983ee31b1fec
+/deepseek-ai-dsh-marrow/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-marrow/model-experience/skill-catalog-entry:
+  en: a861712b6b65f49a
+  zh: e99e8d5639c268d9
+/deepseek-ai-dsh-marrow/model-experience/skill-catalog-entry/what-the-model-sees:
+  en: 3d4f74d722d68e2b
+  zh: 98493e6194635e1a
+/deepseek-ai-dsh-marrow/model-experience/skill-catalog-entry/what-the-model-sees/catalog-description:
+  en: 8ff7f9b51a85c5b5
+  zh: daa429d8771724c2
+/deepseek-ai-dsh-marrow/model-experience/skill-catalog-entry/token-effect:
+  en: 9a8b3786d696ab84
+  zh: 3b54884d80a228da
+/deepseek-ai-dsh-marrow/model-experience/skill-catalog-entry/kv-cache-effect:
+  en: 1a4a7494d14d96cb
+  zh: 90944f9525acde6d
+/deepseek-ai-dsh-marrow/known-limitations-and-deferred-work:
+  en: 6e3c6947b3901ceb
+  zh: f76d46b19abf44da
+/deepseek-ai-dsh-marrow/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 8ec3e73528ddb1a6

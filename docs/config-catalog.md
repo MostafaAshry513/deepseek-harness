@@ -3639,6 +3639,23 @@ export interface LspLocalServerConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-lsp-stdio -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-marrow -->
+<a id="deepseek-aidsh-marrow"></a>
+
+## `@deepseek-ai/dsh-marrow`
+
+- `inject`: `sessionPersistence` · `skills`
+- `source`: [`packages/experimental/marrow/src/index.ts`](../packages/experimental/marrow/src/index.ts)
+
+```ts config-catalog
+/** Connector settings. */
+export interface Config {
+  /** Marrow home containing `roots` and `projects`; defaults to `$DSH_HOME/marrow`. */
+  home?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-marrow -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-mcp-client -->
 <a id="deepseek-aidsh-mcp-client"></a>
 
